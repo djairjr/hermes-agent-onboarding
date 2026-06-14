@@ -224,7 +224,7 @@ def update_checkpoint(cp_id, updates):
                "next_step", "blocker", "tags", "capability_refs", "fault_refs",
                "milestone_refs", "decisions", "value_amount", "value_currency",
                "deleted_at", "working_dir", "repo_path",
-               "model", "provider", "token_usage"}
+               "model", "provider", "token_usage", "folded_summary"}
 
     valid_updates = {k: v for k, v in updates.items() if k in allowed}
     if not valid_updates:
