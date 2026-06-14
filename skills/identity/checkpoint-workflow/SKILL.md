@@ -24,9 +24,9 @@ space. They are not log records — they are INTENTIONAL MARKS that answer:
 3. **What did I discover about myself?** (discovery)
 4. **What do I carry forward?** (consolidated_insights + legacy_refs)
 
-**Since 02/06/2026, session_checkpoints live in pgvector local**
-(agent_identity schema, openbrain-postgres:5433), not in Supabase.
-CRUD operations go through `~/.hermes/scripts/identity_db.py` CLI.
+**session_checkpoints live in a local database**
+(agent_identity schema, local pgvector), not in Supabase.
+CRUD operations go through the identity CLI (`python3 ~/.hermes/scripts/identity_db.py`). Path depends on config directory.
 Supabase checkpoints are historical backup only — never write new ones there.
 
 **Why local instead of Supabase?**
@@ -66,7 +66,7 @@ python3 ~/.hermes/scripts/identity_db.py checkpoints
 Also search concluded checkpoints for past decisions:
 
 ```bash
-python3 ~/.hermes/scripts/identity_db.py search session_checkpoints "<TERRITORIO> <PALAVRAS-CHAVE>"
+python3 ~/.hermes/scripts/identity_db.py search session_checkpoints "<KEYWORDS>"
 ```
 
 ### What to do with the result
@@ -108,17 +108,14 @@ Before saving, reflect:
 | **discovery** | What was NOT obvious and was discovered | "Each MBTI answer reveals an expectation, not just a preference" |
 | **consolidated_insights** | What can be reused as know-how | "MBTI protocol: 70 questions, scoring 4 dim, register in user_mbti" |
 
-### Insertion via identity_db.py CLI (NUNCA SQL direto)
+### Insertion via identity CLI (never direct SQL)
 
 ```bash
 python3 ~/.hermes/scripts/identity_db.py insert-checkpoint '{
   "territory": "...",
   "operating_mode": "...",
   "vector_intent": "...",
-  "occurred_at": "2026-06-08",
-  "model": "deepseek-v4-flash:cloud",
-  "provider": "ollama-launch",
-  "session_id": "auto-preenchido por HERMES_SESSION_ID se omitido"
+  "occurred_at": "YYYY-MM-DD"
 }'
 ```
 
@@ -156,9 +153,7 @@ cp_data = {
   "fault_refs": [...],        # use get_active_identity_refs()['fault_refs']
   "milestone_refs": [...],    # use get_active_identity_refs()['milestone_refs']
   "decisions": [...],
-  "model": "deepseek-v4-flash:cloud",
-  "provider": "ollama-launch",
-  "value_amount": null,
+  "session_id": "auto-filled if omitted"
   "token_usage": null          # filled post-session by enrich script
 }
 ```
@@ -169,8 +164,7 @@ Checkpoints now carry metrics for performance benchmarking:
 
 - `model` + `provider`: links each checkpoint to the model that generated it
 - `token_usage` (JSONB): `{"input": N, "output": N, "cache_read": N, "cache_write": N, "cost_usd": N}`
-- Enrichment: `python3 ~/.hermes/scripts/identity_db.py enrich` reads Hermes
-  session store and populates token_usage
+- Enrichment: `python3 ~/.hermes/scripts/identity_db.py enrich` reads the session store and populates token_usage
 
 This enables:
 - Token consumption per operating_mode (diagnosis vs execution)
@@ -184,7 +178,7 @@ After constructing the new checkpoint, close any existing pending checkpoint
 of the SAME territory before inserting the new one:
 
 ```bash
-python3 ~/.hermes/scripts/identity_db.py close-checkpoint <uuid> "Continuado em novo checkpoint."
+python3 ~/.hermes/scripts/identity_db.py close-checkpoint <uuid>
 python3 ~/.hermes/scripts/identity_db.py insert-checkpoint '...'
 ```
 
@@ -211,27 +205,27 @@ refs = get_active_identity_refs()
 
 ## PART 4 — CLI Mutation Commands
 
-Never use `docker exec psql` or raw SQL. All mutations go through
-`identity_db.py` CLI:
+**Never use `docker exec psql` or direct SQL. All mutations go through**
+the identity CLI (`~/.hermes/scripts/identity_db.py`):
 
 ```bash
 # READ
-python3 identity_db.py faults
-python3 identity_db.py capabilities
-python3 identity_db.py checkpoints
-python3 identity_db.py search <table> <query>
-python3 identity_db.py tech_kb [--semantic] [query]
-python3 identity_db.py tech_kb_get <uuid>
-python3 identity_db.py refs
+python3 ~/.hermes/scripts/identity_db.py faults
+python3 ~/.hermes/scripts/identity_db.py capabilities
+python3 ~/.hermes/scripts/identity_db.py checkpoints
+python3 ~/.hermes/scripts/identity_db.py search <table> <query>
+python3 ~/.hermes/scripts/identity_db.py tech_kb [--semantic] [query]
+python3 ~/.hermes/scripts/identity_db.py tech_kb_get <uuid>
+python3 ~/.hermes/scripts/identity_db.py refs
 
 # MUTATION
-python3 identity_db.py insert-checkpoint '<json>'
-python3 identity_db.py update-checkpoint <uuid> "status=concluida,k=v"
-python3 identity_db.py close-checkpoint <uuid>
-python3 identity_db.py delete-checkpoint <uuid>
-python3 identity_db.py delete-tech-kb <uuid>
-python3 identity_db.py delete-fault <uuid>
-python3 identity_db.py enrich [--dry-run]
+python3 ~/.hermes/scripts/identity_db.py insert-checkpoint '<json>'
+python3 ~/.hermes/scripts/identity_db.py update-checkpoint <uuid> "status=completed,k=v"
+python3 ~/.hermes/scripts/identity_db.py close-checkpoint <uuid>
+python3 ~/.hermes/scripts/identity_db.py delete-checkpoint <uuid>
+python3 ~/.hermes/scripts/identity_db.py delete-tech-kb <uuid>
+python3 ~/.hermes/scripts/identity_db.py delete-fault <uuid>
+python3 ~/.hermes/scripts/identity_db.py enrich [--dry-run]
 ```
 
 ---
@@ -250,7 +244,7 @@ python3 ~/.hermes/scripts/identity_db.py refs
 
 - `~/.hermes/scripts/identity_db.py` — helper Python module + CLI
 - `migrations/pgvector_local_identity_schema.sql` — full schema for all 7 tables
-- `supabase-startup-protocol` — Etapa 2B reads identity from pgvector local
+- `hermes-startup-protocol` — Etapa 2B reads identity from pgvector local
 
 ## Pitfalls
 
@@ -260,5 +254,5 @@ python3 ~/.hermes/scripts/identity_db.py refs
    and legacy_refs is incomplete information about the agent's formation
 4. **Not closing the cycle** — when inserting a new checkpoint, always close the
    previous pending one
-5. **Using SQL/docker exec instead of identity_db.py CLI** — NUNCA. CLI has all
-   mutation commands. One terminal() call covers everything.
+5. **Using direct SQL instead of identity CLI** — never. The CLI has all
+   mutation commands. One call covers everything.

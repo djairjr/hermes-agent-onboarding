@@ -66,7 +66,7 @@ Isso permite:
 - Métricas de eficiência: tokens_per_discovery, custo_por_checkpoint
 - Relatórios de benchmark via `hermes insights` + checkpoints
 
-## Estrutura Lida (Setup Djair)
+## Identity Layer Structure (Local Setup)
 
 ```
 pgvector local (fonte ÚNICA da verdade)    ─→  Contexto da sessão
@@ -107,7 +107,8 @@ python3 ~/.hermes/scripts/identity_db.py refs
 python3 ~/.hermes/scripts/identity_db.py enrich --dry-run
 
 # Via SQL direto (APENAS consulta, nunca mutação)
-docker exec openbrain-postgres psql -U postgres -d openbrain -c "
+# Use identity CLI instead of direct SQL
+python3 ~/.hermes/scripts/identity_db.py -U postgres -d <database> -c "
   SELECT operating_mode,
          count(*) AS checkpoints,
          sum((token_usage->>'input')::bigint) AS total_input,
@@ -172,4 +173,4 @@ Após consultar, COMPOR os seguintes blocos **antes de qualquer ação do usuár
 - `migrations/pgvector_local_identity_schema.sql` — schema completo das 7 tabelas
 - `identity_db.py` — helper Python + CLI (leitura + mutação)
 - `checkpoint-workflow` skill — ciclo de vida dos checkpoints
-- `supabase-startup-protocol` — scan de startup (identidade local, dados do usuário Supabase)
+- `hermes-startup-protocol` — scan de startup (identidade local, dados do usuário Supabase)

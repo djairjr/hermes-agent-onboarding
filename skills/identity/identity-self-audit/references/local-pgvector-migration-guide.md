@@ -15,7 +15,7 @@ Extend this pattern to any table that:
 ## Infrastructure
 
 - **PostgreSQL 16 + pgvector** in Docker (`pgvector/pgvector:pg16`):
-  `localhost:5433`, database `openbrain`, schema `agent_identity`
+  `localhost:5433`, database name, schema `agent_identity`
 - **Ollama** for embeddings (`nomic-embed-text`, 768d)
 - **Credentials**: PostgreSQL password from docker-compose + secrets.env for Supabase pulls
 

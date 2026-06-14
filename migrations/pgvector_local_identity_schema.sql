@@ -193,6 +193,9 @@ CREATE TABLE IF NOT EXISTS agent_identity.tech_knowledge_base (
     notes       TEXT,
     source      TEXT,
     status      TEXT DEFAULT 'active',
+    parent_id   UUID REFERENCES agent_identity.tech_knowledge_base(id),
+    path        TEXT,
+    session_ids JSONB DEFAULT '[]'::jsonb,
     embedding   vector(768),
     created_at  TIMESTAMPTZ DEFAULT now(),
     updated_at  TIMESTAMPTZ DEFAULT now()

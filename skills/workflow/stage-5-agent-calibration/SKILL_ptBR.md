@@ -72,7 +72,7 @@ Inicio da sessao
   +-- SOUL.md carregado (stable tier, antes de qualquer entrada)
   |     +-- Contramedidas ativas no momento da geracao
   |
-  +-- Skills carregados (supabase-startup-protocol, identity-cqrs, etc.)
+  +-- Skills carregados (hermes-startup-protocol, identity-cqrs, etc.)
   |     +-- Scan de startup atualiza contexto dinamico
   |
   +-- Usuario envia primeira mensagem
@@ -177,7 +177,7 @@ O wrapper em `~/.local/bin/hermes` (ou equivalente) deve ser
 configurado para carregar:
 
 ```bash
---skills supabase-startup-protocol,context-bridge,identity-self-audit,identity-cqrs
+--skills hermes-startup-protocol,context-bridge,identity-self-audit,identity-cqrs
 ```
 
 Mais quaisquer skills de dominio descobertas no Stage 4.
@@ -191,7 +191,7 @@ Mais quaisquer skills de dominio descobertas no Stage 4.
 
 2. Adicionar as skills da pilha de identidade se nao estiverem presentes:
    ```bash
-   exec "/caminho/para/hermes" --skills supabase-startup-protocol,context-bridge,identity-self-audit,identity-cqrs "$@"
+   exec "/caminho/para/hermes" --skills hermes-startup-protocol,context-bridge,identity-self-audit,identity-cqrs "$@"
    ```
 
 3. Se ferramentas MCP de dominio foram criadas no Stage 4, garantir que
@@ -200,7 +200,7 @@ Mais quaisquer skills de dominio descobertas no Stage 4.
 **Verificacao:**
 ```bash
 ollama launch hermes
-# O scan de startup deve rodar automaticamente (supabase-startup-protocol)
+# O scan de startup deve rodar automaticamente (hermes-startup-protocol)
 # Falhas de identidade devem ser injetadas (identity-self-audit + identity-cqrs)
 ```
 
@@ -288,6 +288,6 @@ O meta-skill esta completo. Sessoes futuras:
 - identity-self-audit — Deteccao de falhas (Stage 0)
 - identity-cqrs — Traducao relacional para contexto (Stage 0)
 - context-bridge — Injecao de contexto multi-fonte (Stage 0)
-- supabase-startup-protocol — Scan de startup obrigatorio
+- hermes-startup-protocol — Scan de startup obrigatorio
 - stage-4-system-ontologist — Protocolo de ontologia de dominio
 - checkpoints/session_checkpoints — Acompanhamento de progresso do onboarding

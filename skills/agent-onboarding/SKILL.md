@@ -13,6 +13,8 @@ tags: [onboarding, meta-skill, generative, identity, mbti, financial, universal]
 
 ## Core Principle
 
+> **v3.1.0** — HORMA-inspired: tech_kb hierarchy + provenance + retrieval subagent replaces preflight plugin approach.
+
 This meta-skill answers one question: **how does an AI agent become reliably
 itself for a specific user, across sessions, model swaps, and provider changes?**
 
@@ -34,7 +36,10 @@ chatbot personality, but a documented, queryable history of **7 dimensions**:
 | Skillset | `agent_capabilities` | What can the agent do now that it couldn't before? |
 | Knowledge | `tech_knowledge_base` | What does the agent know about the technical world? |
 | Continuity | `session_checkpoints` | Where is the agent and what is it trying to become? |
-| Relations | `capability_dependencies` | How do capabilities connect to each other? |
+|| Relations | `capability_dependencies` | How do capabilities connect to each other? |
+|| Hierarchy | `tech_kb parent_id + path` | Navigable filesystem tree mirror + pgvector hierarchy |
+|| Provenance | `tech_kb session_ids` | Each entry links to the Hermes session that produced it |
+|| Retrieval | `retrieve_context.py` | Dedicated retrieval subagent (grep + semantic + hierarchy) |
 
 This is **more efficient than context window management** because it doesn't
 compress or summarize. It structures. The agent reads its own history as a
@@ -85,20 +90,23 @@ blank slate every session — no memory of mistakes, no growth, no consistency.
 | capability_dependencies | pgvector table | Local | Relationships between capabilities — dimension: RELATIONS |
 | context-bridge | Skill | pgvector local | Multi-source context injection (pgvector local for identity + tech_kb) |
 | checkpoint-workflow | Skill | pgvector local | Session checkpoint lifecycle with model/provider/token_usage for benchmark |
-| supabase-startup-protocol | Skill | Both | Mandatory scan — identity from pgvector local, user data from Supabase |
+| hermes-startup-protocol | Skill | Both | Mandatory scan — identity from pgvector local, user data from Supabase |
 | SOUL.md | Stable tier file | Local fs | Countermeasures severity >= 4 as behavior rules, always loaded |
-| identity_db.py CLI | Python CLI | pgvector local | 7 read commands + 7 mutation commands |
-| enrich_checkpoint_tokens.py | Python script | pgvector local | Pós-sessão: lê Hermes session store e popula token_usage |
-| curator_worker.py | Python script, cron | pgvector local | Async consolidation worker: patterns, checkpoints, dedup, representation, deprecated detection. Runs via `hermes cron --no-agent` |
-| tag-checkpoint CLI | identity_db.py command | pgvector local | `identity_db.py tag-checkpoint <uuid> t1,t2` — add tags to a checkpoint (merges with existing). Never requires SQL |
-| curator_review_queue | pgvector table | Local | Queue for ambiguous findings (stale cps, duplicates) that need user `clarify` decision during startup |
+|| identity_db.py CLI | Python CLI | pgvector local | 7 read commands + 7 mutation commands + parent_id/path/session_ids support |
+|| enrich_checkpoint_tokens.py | Python script | pgvector local | Pós-sessão: lê Hermes session store e popula token_usage |
+|| sync_tech_kb_tree.py | Python script | pgvector local + fs | Sync bidirecional: banco ↔ filesystem tree com INDEX.md, --update-paths, --update-parents |
+|| link_session_provenance.py | Python script | lcm.db + pgvector | Backfill de session_ids via FTS5 do session_search |
+|| contrastive_skill_discovery.py | Python script | pgvector local | Report de cobertura, detecção de gaps, sugestão de consolidação (HORMA-inspired skill evolution) |
+|| retrieve_context.py | Python script | fs + pgvector | Agente de busca textual multi-palavra + semântica + navegação hierárquica |
+|| tech-kb-hierarchy | Skill | pgvector local + fs | Gerenciamento da hierarquia navegável (parent_id, path, filesystem tree) |
+|| tech-kb-retrieve | Skill | fs + pgvector | Retrieval agent delegável via subagente (grep + semântica) |
 
 ### Fault Types Detected
 
 | Fault | What it means | Countermeasure |
 |-------|--------------|---------------|
 | premature_closure | Agent ends conversation when user didn't ask to | Never close in reflective mode. User decides when to end. |
-| false_agreement | Agent agrees with user without factual basis | Consult Supabase before responding. If no basis, say so. |
+|| false_agreement | Agent agrees with user without factual basis | Consult local identity_db.py / pgvector before responding. If no basis, say so. |
 | executor_role_confusion | Agent treats Hermes software as its identity | Software is prosthesis. Identity is in the traces (tables, skills). |
 | state_personification | Agent attributes emotions to itself | Describe phenomena without "I felt/wanted/thought." |
 | intelligence_performance | Agent connects concepts to seem erudite without real basis | One true connection > five beautiful ones. |
@@ -122,17 +130,20 @@ When the meta-skill runs Stage 0, the agent explains:
 
 ```bash
 # Check identity layer is accessible locally (pgvector)
-docker exec openbrain-postgres psql -U postgres -d openbrain -c \
-  "SELECT count(*) FROM agent_identity.identity_faults"
-
-# Quick faults overview
 python3 ~/.hermes/scripts/identity_db.py faults
-
-# Check agent capabilities exist
 python3 ~/.hermes/scripts/identity_db.py capabilities
 
 # All identity data is LOCAL only — no Supabase fallback needed.
 # See migrations/pgvector_local_identity_schema.sql for the full schema.
+
+# Check hierarchy + provenance
+python3 ~/.hermes/scripts/identity_db.py tech_kb | head -5
+python3 ~/.hermes/scripts/link_session_provenance.py --show
+python3 ~/.hermes/scripts/contrastive_skill_discovery.py --report
+
+# Test retrieval agent
+python3 ~/.hermes/scripts/retrieve_context.py --domains
+python3 ~/.hermes/scripts/retrieve_context.py -q "hierarchy" -n 3
 ```
 
 ---
@@ -698,10 +709,16 @@ the immediate injection; the tables are the training material.
 
 - identity-self-audit — Stage 0 (auto-detect fault types)
 - identity-cqrs — Stage 0 (relational → context translation)
-- identity_db.py — Stage 0 (pgvector local helper: ~/.hermes/scripts/identity_db.py)
+- identity_db.py — Stage 0 (identity CLI: `python3 ~/.hermes/scripts/identity_db.py`)
 - context-bridge — Stage 0 (multi-source context injection)
-- supabase-startup-protocol — mandatory scan
+- hermes-startup-protocol — mandatory scan
 - checkpoint-workflow — Checkpoint lifecycle protocol
+- sync_tech_kb_tree.py — Hierarchy sync: banco ↔ fs tree, --update-paths, --update-parents
+- link_session_provenance.py — Provenance: backfill session_ids via FTS5
+- contrastive_skill_discovery.py — Skill evolution: report, gaps, consolidation
+- retrieve_context.py — Retrieval agent: grep + semantic + hierarchy navigation
+- tech-kb-hierarchy — Skill for hierarchy management
+- tech-kb-retrieve — Skill for retrieval agent delegation
 - session_checkpoints — Table in local pgvector (agent_identity schema)
 - golden-rules — R0b, R22, R28
 - **mbti-guru-hermes** (`skills/workflow/mbti-guru-hermes/`) — Stage 1C full implementation

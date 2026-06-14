@@ -36,12 +36,13 @@ REGISTER  →  INJECT  →  BEHAVE
 ```
 
 ### REGISTER
-`identity_faults`, `agent_capabilities`, and `identity_milestones` are stored in Supabase. Every fault has a countermeasure. Every capability is a learned protocol.
+`identity_faults`, `agent_capabilities`, and `identity_milestones` are stored in **local pgvector** (`agent_identity` schema, `localhost:5433`). Every fault has a countermeasure. Every capability is a learned protocol.
 
 ### INJECT
 Countermeasures need a delivery channel. Two mechanisms, one primary:
 
-1. **SOUL.md (stable tier, PRIMARY)** — The Hermes Agent framework (`system_prompt.py`) loads `~/.hermes/SOUL.md` automatically as the **first element of the system prompt**, before any user message and before any skill loads. This means countermeasures in SOUL.md are read BEFORE the agent processes any input. This is the correct injection point because it requires zero agent cooperation — the system prompt framework does it.
+1. **SOUL.md (stable tier, PRIMARY)** — The agent framework loads `SOUL.md`
+automatically as the **first element of the system prompt**, before any user message and before any skill loads. This means countermeasures in SOUL.md are read BEFORE the agent processes any input. This is the correct injection point because it requires zero agent cooperation — the system prompt framework does it.
 
 2. **identity-cqrs startup scan (runtime, SECONDARY)** — During the startup scan, the agent queries `identity_faults` and injects them as behavior rules. This is complementary: it refreshes context within the session. But the agent has already processed the first user message by this point, so it cannot prevent first-response faults.
 
@@ -52,17 +53,17 @@ With countermeasures active in the system prompt stable tier, every response is 
 
 #### Why SOUL.md is a curated extract, not the full database
 
-SOUL.md is intentionally limited. It is a **destilled snapshot** of active countermeasures (severity >= 4, max ~10 rules), not a replica of the entire Supabase table. The full database lives in Supabase and can hold thousands of faults — it scales relationally. SOUL.md scales by curation:
+SOUL.md is intentionally limited. It is a **destilled snapshot** of active countermeasures (severity >= 4, max ~10 rules), not a replica of the entire pgvector table. The full database lives in local pgvector and can hold thousands of faults — it scales relationally. SOUL.md scales by curation:
 
-| Dimension | Supabase (source of truth) | SOUL.md (injection extract) |
-|-----------|---------------------------|-----------------------------|
+| Dimension | pgvector local (source of truth) | SOUL.md (injection extract) |
+|-----------|----------------------------------|-----------------------------|
 | Severity | All (1-5) | Only >= 4 |
 | Status | Any | Only active |
 | Age | Forever | Last 30 days (rules that never re-fire can be demoted) |
 | Max size | Unlimited (indexed) | ~10 rules (~2-4K chars) |
 | Regeneration | N/A | Every session (identity-cqrs rebuilds dynamically) |
 
-This is NOT inefficiency — it is **deliberate compression**. The stable tier of the system prompt has limited space. Feeding it the full fault history would create noise that the agent learns to ignore. By curating only what changes behavior, SOUL.md remains compact and effective regardless of how many faults accumulate in Supabase over months or years.
+This is NOT inefficiency — it is **deliberate compression**. The stable tier of the system prompt has limited space. Feeding it the full fault history would create noise that the agent learns to ignore. By curating only what changes behavior, SOUL.md remains compact and effective regardless of how many faults accumulate in pgvector over months or years.
 
 *Note: This curation protocol was an agent-originated design decision, endorsed by the user during implementation. It is not the default behavior of any framework — it emerged from discovering that countermeasures in the raw database do not automatically become behavior rules.*
 
@@ -72,7 +73,7 @@ Session start
   +-- SOUL.md loaded (stable tier, before any input)
   |     +-- Countermeasures active at generation time
   |
-  +-- Skills loaded (supabase-startup-protocol, identity-cqrs, etc.)
+  +-- Skills loaded (hermes-startup-protocol, identity-cqrs, etc.)
   |     +-- Startup scan refreshes dynamic context
   |
   +-- User sends first message
@@ -86,7 +87,7 @@ Session start
 - **Verification** must check that the physical SOUL.md exists with active countermeasures
 
 ### Use for Model Retraining
-The relational data in Supabase — `identity_faults`, `agent_capabilities`, `identity_milestones` — also serves as a **fine-tuning dataset**. A pair (situation that triggered the fault, correct response per countermeasure) can feed a LoRA/DPO run so the model learns the correct behavior without depending on the system prompt. SOUL.md is the immediate injection; the tables are the training material.
+The relational data in local pgvector — `identity_faults`, `agent_capabilities`, `identity_milestones` — also serves as a **fine-tuning dataset**. A pair (situation that triggered the fault, correct response per countermeasure) can feed a LoRA/DPO run so the model learns the correct behavior without depending on the system prompt. SOUL.md is the immediate injection; the tables are the training material.
 
 ---
 
@@ -96,7 +97,7 @@ By the time Stage 5 starts, the following is registered:
 
 | Stage | What exists | Where |
 |-------|-------------|-------|
-| 0 | identity_faults, agent_capabilities, identity_milestones | Supabase tables |
+|| 0 | identity_faults, agent_capabilities, identity_milestones, tech_knowledge_base | pgvector local (agent_identity schema) |
 | 1 | user_profiles, user_preferences, user_mbti, career-tracker | Supabase + skills |
 | 2 | Work operating model (5 layers) | wom skill + MCP |
 | 3 | Financial profile, CSV import, goals × MBTI | stage-3-financial skill |
@@ -160,7 +161,7 @@ Derived from user_preferences.communication_style + MBTI complement:
 onboarding_completed: true
 ```
 
-**Output location: PHYSICAL FILE.** The SOUL.md is written to `~/.hermes/SOUL.md` (or equivalent for the agent framework). This is critical — Hermes Agent loads `SOUL.md` automatically in the system prompt stable tier (system_prompt.py, first slot), before any user message or skill. This is what makes the INJECT stage work: countermeasures are active at generation time, before the agent processes any input.
+**Output location: PHYSICAL FILE.** The SOUL.md is written to `~/.hermes/SOUL.md` (or equivalent for the agent framework). This is critical — the framework loads `SOUL.md` automatically in the system prompt stable tier, before any user message or skill. This is what makes the INJECT stage work: countermeasures are active at generation time, before the agent processes any input.
 
 For frameworks that do not support a file-based SOUL.md, the meta-skill falls back to identity-cqrs runtime injection (secondary mechanism, less reliable).
 
@@ -173,14 +174,13 @@ automatically at every session start.
 
 **For Hermes Agent:**
 
+
 The wrapper at `~/.local/bin/hermes` (or equivalent) should be
 configured to load:
 
 ```bash
---skills supabase-startup-protocol,context-bridge,identity-self-audit,identity-cqrs
+--skills hermes-startup-protocol,context-bridge,identity-self-audit,identity-cqrs
 ```
-
-Plus any domain-specific skills discovered in Stage 4.
 
 **Configuration steps:**
 
@@ -191,7 +191,7 @@ Plus any domain-specific skills discovered in Stage 4.
 
 2. Add the identity stack skills if not present:
    ```bash
-   exec "/path/to/hermes" --skills supabase-startup-protocol,context-bridge,identity-self-audit,identity-cqrs "$@"
+   exec "/path/to/framework" --skills hermes-startup-protocol,context-bridge,identity-self-audit,identity-cqrs "$@"
    ```
 
 3. If domain MCP tools were created in Stage 4, ensure they are
@@ -200,7 +200,7 @@ Plus any domain-specific skills discovered in Stage 4.
 **Verification:**
 ```bash
 ollama launch hermes
-# Startup scan should run automatically (supabase-startup-protocol)
+# Startup scan should run automatically (hermes-startup-protocol)
 # Identity faults should be injected (identity-self-audit + identity-cqrs)
 ```
 
@@ -288,6 +288,6 @@ The meta-skill is complete. Future sessions:
 - identity-self-audit — Fault detection (Stage 0)
 - identity-cqrs — Relational to context translation (Stage 0)
 - context-bridge — Multi-source context injection (Stage 0)
-- supabase-startup-protocol — Mandatory startup scan
+- hermes-startup-protocol — Mandatory startup scan
 - stage-4-system-ontologist — Domain ontology protocol
 - checkpoints/session_checkpoints — Onboarding progress tracking

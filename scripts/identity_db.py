@@ -12,7 +12,7 @@ Modos de uso:
   python3 identity_db.py checkpoints      → lista checkpoints pendentes
   python3 identity_db.py search <table> <query>  → busca semântica
 """
-import json, os, sys
+import json, os, re, sys
 import psycopg2
 import psycopg2.extras
 import requests
@@ -55,6 +55,39 @@ def make_embedding(text):
     except Exception as e:
         print(f"[embedding error] {e}", file=sys.stderr)
         return None
+
+
+# ---------------------------------------------------------------------------
+# Helpers: UUID prefix resolution and stdin input
+# ---------------------------------------------------------------------------
+def _resolve_uuid(ident: str, table: str) -> str:
+    """Resolve UUID prefix (8+ chars) to full UUID. Rejects if ambiguous or not found."""
+    if re.match(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', ident, re.I):
+        return ident
+    if len(ident) < 8:
+        raise ValueError(f"UUID prefix must be at least 8 characters: {ident}")
+    conn = connect()
+    cur = conn.cursor()
+    cur.execute(f"SELECT id::text FROM agent_identity.{table} WHERE id::text LIKE %s || '%%'", (ident,))
+    rows = cur.fetchall()
+    cur.close()
+    conn.close()
+    if len(rows) == 0:
+        raise ValueError(f"No entry found with UUID prefix '{ident}' in {table}")
+    if len(rows) > 1:
+        matches = " ".join(r[0] for r in rows[:5])
+        raise ValueError(f"Ambiguous UUID prefix '{ident}' in {table}: {len(rows)} matches ({matches})")
+    return rows[0][0]
+
+
+def _read_input() -> dict:
+    """Read JSON from stdin pipe if stdin is not a TTY. Fails if nothing piped."""
+    if not sys.stdin.isatty():
+        data = sys.stdin.read()
+        if data.strip():
+            return json.loads(data)
+    raise ValueError("Forneca JSON inline ou pipe: echo '{...}' | identity_db.py insert-fault")
+
 
 # ---------------------------------------------------------------------------
 # Queries
@@ -182,6 +215,7 @@ def update_checkpoint(cp_id, updates):
     """
     if not cp_id:
         raise ValueError("cp_id é obrigatório para update_checkpoint")
+    cp_id = _resolve_uuid(cp_id, "session_checkpoints")
 
     allowed = {"session_id", "session_title", "territory", "domain_scope",
                "operating_mode", "vector_intent", "target_capabilities",
@@ -266,10 +300,11 @@ def update_fault(fault_id, updates):
     """
     if not fault_id:
         raise ValueError("fault_id é obrigatório para update_fault")
+    fault_id = _resolve_uuid(fault_id, "identity_faults")
 
     allowed = {"fault_type", "symptom", "root_cause", "blocks",
                "evidence_session", "evidence_quote", "refs",
-               "countermeasure", "severity"}
+               "countermeasure", "severity", "trigger_pattern"}
 
     valid_updates = {k: v for k, v in updates.items() if k in allowed}
     if not valid_updates:
@@ -338,8 +373,8 @@ def insert_fault(fault_data):
             INSERT INTO agent_identity.identity_faults
                 (id, fault_type, symptom, root_cause, blocks,
                  evidence_session, evidence_quote, countermeasure,
-                 severity, embedding)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector)
+                 severity, trigger_pattern, embedding)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::vector)
             ON CONFLICT (id) DO UPDATE SET
                 fault_type=EXCLUDED.fault_type,
                 severity=EXCLUDED.severity,
@@ -348,21 +383,23 @@ def insert_fault(fault_data):
             fault_id, fault_data.get("fault_type"), fault_data.get("symptom"),
             fault_data.get("root_cause"), fault_data.get("blocks", []),
             fault_data.get("evidence_session"), fault_data.get("evidence_quote"),
-            fault_data.get("countermeasure"), fault_data.get("severity", 5), emb
+            fault_data.get("countermeasure"), fault_data.get("severity", 5),
+            json.dumps(fault_data.get("trigger_pattern", [])), emb
         ))
     else:
         cur.execute("""
             INSERT INTO agent_identity.identity_faults
                 (fault_type, symptom, root_cause, blocks,
                  evidence_session, evidence_quote, countermeasure,
-                 severity, embedding)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::vector)
+                 severity, trigger_pattern, embedding)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::vector)
             RETURNING id
         """, (
             fault_data.get("fault_type"), fault_data.get("symptom"),
             fault_data.get("root_cause"), fault_data.get("blocks", []),
             fault_data.get("evidence_session"), fault_data.get("evidence_quote"),
-            fault_data.get("countermeasure"), fault_data.get("severity", 5), emb
+            fault_data.get("countermeasure"), fault_data.get("severity", 5),
+            json.dumps(fault_data.get("trigger_pattern", [])), emb
         ))
         fault_id = cur.fetchone()[0]
     conn.commit()
@@ -565,7 +602,8 @@ def query_tech_kb(query=None, limit=10, category=None, semantic=False):
 
 
 def get_tech_kb(entry_id):
-    """Get single tech_kb entry by ID."""
+    """Get single tech_kb entry by ID. Supports UUID prefix (8+ chars)."""
+    entry_id = _resolve_uuid(entry_id, "tech_knowledge_base")
     conn = connect()
     cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
     cur.execute("""
@@ -578,6 +616,36 @@ def get_tech_kb(entry_id):
     cur.close()
     conn.close()
     return row
+
+
+def _print_tech_kb_full(entry):
+    """Pretty-print a full tech_kb entry (no truncation)."""
+    print(f"ID:       {entry['id']}")
+    print(f"Name:     {entry['name']}")
+    print(f"Category: {entry['category']}")
+    print(f"Tags:     {entry.get('tags', '')}")
+    print(f"Created:  {entry.get('created_at', '')}")
+    if entry.get('source'):
+        print(f"Source:   {entry['source']}")
+    print()
+    content = entry.get('content', '')
+    if isinstance(content, dict):
+        print("Content (JSON):")
+        print(json.dumps(content, indent=2, ensure_ascii=False))
+    elif isinstance(content, str):
+        if content.startswith('{') or content.startswith('['):
+            try:
+                parsed = json.loads(content)
+                print("Content (JSON):")
+                print(json.dumps(parsed, indent=2, ensure_ascii=False))
+            except json.JSONDecodeError:
+                print(f"Content:\n{content}")
+        else:
+            print(f"Content:\n{content}")
+    else:
+        print(f"Content: {str(content)[:500]}")
+    if entry.get('notes'):
+        print(f"\nNotes: {entry['notes']}")
 
 
 def insert_tech_kb(entry_data):
@@ -598,17 +666,20 @@ def insert_tech_kb(entry_data):
 
     cur.execute("""
         INSERT INTO agent_identity.tech_knowledge_base
-            (name, category, content, tags, source, notes, status, embedding)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s::vector)
+            (name, category, content, tags, source, notes, status, parent_id, path, session_ids, embedding)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::vector)
         RETURNING id
     """, (
         entry_data.get("name"),
         entry_data.get("category"),
-        json.dumps(content) if isinstance(content, dict) else content,
-        entry_data.get("tags", []),
+        json.dumps(content),
+        json.dumps(entry_data.get("tags", [])),  # JSONB column — serialize to JSON string
         entry_data.get("source", ""),
         entry_data.get("notes", ""),
         entry_data.get("status", "active"),
+        _resolve_uuid(entry_data["parent_id"]) if entry_data.get("parent_id") else None,
+        entry_data.get("path", ""),
+        json.dumps(entry_data.get("session_ids", [])),
         emb
     ))
     entry_id = cur.fetchone()[0]
@@ -626,9 +697,10 @@ def update_tech_kb(entry_id, updates):
     """
     if not entry_id:
         raise ValueError("entry_id é obrigatório para update_tech_kb")
+    entry_id = _resolve_uuid(entry_id, "tech_knowledge_base")
 
     allowed = {"name", "category", "content", "tags", "source",
-               "notes", "status"}
+               "notes", "status", "parent_id", "path", "session_ids"}
 
     valid_updates = {k: v for k, v in updates.items() if k in allowed}
     if not valid_updates:
@@ -657,8 +729,8 @@ def update_tech_kb(entry_id, updates):
             if emb:
                 valid_updates["embedding"] = emb
 
-    # Serializar content se for dict
-    if "content" in valid_updates and isinstance(valid_updates["content"], dict):
+    # Serializar content — é JSONB, sempre precisa de json.dumps()
+    if "content" in valid_updates:
         valid_updates["content"] = json.dumps(valid_updates["content"])
 
     set_clause = ", ".join(
@@ -683,6 +755,67 @@ def update_tech_kb(entry_id, updates):
     cur.close()
     conn.close()
     return entry_id
+
+
+# ---------------------------------------------------------------------------
+# Hybrid search (FTS + pgvector)
+# ---------------------------------------------------------------------------
+def hybrid_search(table, query_text, limit=5, threshold=0.05,
+                  fts_weight=0.30, vector_weight=0.70):
+    """Search combining FTS (portuguese) + pgvector on identity tables.
+
+    Uses the tsv column + GIN index created by the Fase 4 migration.
+    Returns deduplicated results ranked by composite score.
+    """
+    emb = make_embedding(query_text)
+    if not emb:
+        return []
+
+    conn = connect()
+    cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+
+    display_map = {
+        "session_checkpoints": "territory",
+        "identity_faults": "fault_type",
+        "agent_capabilities": "name",
+        "identity_milestones": "title",
+        "identity_deliveries": "title",
+    }
+    display_col = display_map.get(table, "id")
+
+    sql = f"""
+        SELECT id, {display_col} AS display,
+               fts_score, vector_score, score AS similarity
+        FROM (
+            SELECT DISTINCT ON (sub.id) sub.id, sub.{display_col},
+                   COALESCE(ts_rank(sub.tsv, sub.tsq), 0) AS fts_score,
+                   COALESCE(GREATEST(0, 1 - (sub.embedding <=> %s::vector)), 0) AS vector_score,
+                   (COALESCE(ts_rank(sub.tsv, sub.tsq), 0) * %s +
+                    COALESCE(GREATEST(0, 1 - (sub.embedding <=> %s::vector)), 0) * %s) AS score
+            FROM (
+                SELECT id, {display_col}, tsv, embedding,
+                       plainto_tsquery('portuguese', %s) AS tsq
+                FROM agent_identity.{table}
+                WHERE embedding IS NOT NULL
+                  AND (tsv @@ plainto_tsquery('portuguese', %s)
+                       OR 1 - (embedding <=> %s::vector) >= %s)
+            ) sub
+            ORDER BY sub.id, score DESC
+        ) deduped
+        ORDER BY score DESC
+        LIMIT %s
+    """
+    cur.execute(sql, (
+        emb, fts_weight,
+        emb, vector_weight,
+        query_text, query_text,
+        emb, threshold,
+        limit,
+    ))
+    rows = cur.fetchall()
+    cur.close()
+    conn.close()
+    return rows
 
 
 # ---------------------------------------------------------------------------
@@ -722,7 +855,89 @@ def semantic_search(table, query_text, limit=5):
 
 
 # ---------------------------------------------------------------------------
-# Cross-reference helpers
+# Merges
+# ---------------------------------------------------------------------------
+MAX_MERGES = 5  # After this many merges, auto-close and start a new checkpoint
+
+def merge_checkpoint(cp_data):
+    """Insert or merge into an existing pending checkpoint of the same territory.
+    
+    Instead of close+create, this UPDATES the existing checkpoint with new
+    discoveries, extending the narrative like RecMem's LLM_merge().
+    
+    Returns the checkpoint ID (existing or newly created).
+    
+    Merge budget: after MAX_MERGES (5) merges in the same checkpoint,
+    auto-close it and create a new one to prevent unbounded growth.
+    """
+    territory = cp_data.get("territory")
+    if not territory:
+        # No territory to match — just insert
+        return insert_checkpoint(cp_data)
+
+    conn = connect()
+    cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+
+    # Find existing pending checkpoint in the same territory
+    cur.execute("""
+        SELECT id, discovery, consolidated_insights, next_step, tags
+        FROM agent_identity.session_checkpoints
+        WHERE status = 'pendente'
+          AND deleted_at IS NULL
+          AND territory = %s
+        ORDER BY occurred_at DESC
+        LIMIT 1
+    """, (territory,))
+    existing = cur.fetchone()
+    cur.close()
+    conn.close()
+
+    if not existing:
+        # No existing checkpoint — insert new one
+        return insert_checkpoint(cp_data)
+
+    # Count existing merges by counting ' | ' separators in discovery
+    old_disc = existing["discovery"] or ""
+    merge_count = old_disc.count(" | ") + 1  # +1 for this merge
+
+    if merge_count >= MAX_MERGES:
+        # Merge budget exhausted: close existing, create new
+        close_checkpoint(existing["id"],
+                         consolidated_insights=f"Merge budget reached ({MAX_MERGES}). "
+                         f"Continued in new checkpoint: {cp_data.get('next_step', 'continued')}")
+        return insert_checkpoint(cp_data)
+
+    # Merge: combine discoveries, extend insights, update next_step
+    new_disc = cp_data.get("discovery") or ""
+    merged_discovery = f"{old_disc} | {new_disc}" if old_disc and new_disc else (old_disc or new_disc)
+
+    old_insights = existing["consolidated_insights"] or ""
+    new_insights = cp_data.get("consolidated_insights") or ""
+    merged_insights = f"{old_insights} | {new_insights}" if old_insights and new_insights else (old_insights or new_insights)
+
+    # Preserve existing tags, merge new ones
+    existing_tags = list(existing["tags"]) if existing.get("tags") else []
+    new_tags = cp_data.get("tags", [])
+    if isinstance(new_tags, list) and new_tags:
+        merged_tags = list(set(existing_tags + new_tags))
+    else:
+        merged_tags = existing_tags
+
+    # Update existing checkpoint (merge, not replace)
+    updates = {
+        "discovery": merged_discovery,
+        "consolidated_insights": merged_insights,
+        "next_step": cp_data.get("next_step"),
+        "tags": merged_tags,
+    }
+    # Carry forward model/provider if not set
+    if cp_data.get("model"):
+        updates["model"] = cp_data["model"]
+    if cp_data.get("provider"):
+        updates["provider"] = cp_data["provider"]
+
+    update_checkpoint(existing["id"], updates)
+    return existing["id"]
 # ---------------------------------------------------------------------------
 def get_active_identity_refs():
     """
@@ -779,9 +994,10 @@ def get_active_identity_refs():
 # Deletes
 # ---------------------------------------------------------------------------
 def delete_tech_kb(entry_id):
-    """Delete a tech_kb entry by ID."""
+    """Delete a tech_kb entry by ID. Supports UUID prefix (8+ chars)."""
     if not entry_id:
         raise ValueError("entry_id é obrigatório para delete_tech_kb")
+    entry_id = _resolve_uuid(entry_id, "tech_knowledge_base")
     conn = connect()
     cur = conn.cursor()
     cur.execute("DELETE FROM agent_identity.tech_knowledge_base WHERE id = %s", (entry_id,))
@@ -797,9 +1013,10 @@ def delete_tech_kb(entry_id):
 
 
 def delete_fault(fault_id):
-    """Delete an identity fault by ID."""
+    """Delete an identity fault by ID. Supports UUID prefix (8+ chars)."""
     if not fault_id:
         raise ValueError("fault_id é obrigatório para delete_fault")
+    fault_id = _resolve_uuid(fault_id, "identity_faults")
     conn = connect()
     cur = conn.cursor()
     cur.execute("DELETE FROM agent_identity.identity_faults WHERE id = %s", (fault_id,))
@@ -815,9 +1032,10 @@ def delete_fault(fault_id):
 
 
 def delete_checkpoint(cp_id):
-    """Delete a session checkpoint by ID (hard delete)."""
+    """Delete a session checkpoint by ID (hard delete). Supports UUID prefix (8+ chars)."""
     if not cp_id:
         raise ValueError("cp_id é obrigatório para delete_checkpoint")
+    cp_id = _resolve_uuid(cp_id, "session_checkpoints")
     conn = connect()
     cur = conn.cursor()
     cur.execute("DELETE FROM agent_identity.session_checkpoints WHERE id = %s", (cp_id,))
@@ -830,6 +1048,61 @@ def delete_checkpoint(cp_id):
     cur.close()
     conn.close()
     return True
+
+
+# ---------------------------------------------------------------------------
+# Milestones
+# ---------------------------------------------------------------------------
+def insert_milestone(milestone_data):
+    """Insert a new identity milestone. Uses gen_random_uuid() if no id."""
+    conn = connect()
+    cur = conn.cursor()
+
+    emb_text = " | ".join(str(milestone_data.get(k, "")) for k in ["title", "description"] if milestone_data.get(k))
+    emb = make_embedding(emb_text) if emb_text else None
+    ms_id = milestone_data.get("id")
+
+    if ms_id:
+        cur.execute("""
+            INSERT INTO agent_identity.identity_milestones
+                (id, milestone_type, title, description, session_id,
+                 capability_refs, fault_refs, significance,
+                 embedding)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::vector)
+        """, (
+            ms_id,
+            milestone_data.get("milestone_type"),
+            milestone_data.get("title"),
+            milestone_data.get("description"),
+            milestone_data.get("session_id"),
+            milestone_data.get("capability_refs", []),
+            milestone_data.get("fault_refs", []),
+            milestone_data.get("significance"),
+            emb,
+        ))
+    else:
+        cur.execute("""
+            INSERT INTO agent_identity.identity_milestones
+                (milestone_type, title, description, session_id,
+                 capability_refs, fault_refs, significance,
+                 embedding)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s::vector)
+            RETURNING id
+        """, (
+            milestone_data.get("milestone_type"),
+            milestone_data.get("title"),
+            milestone_data.get("description"),
+            milestone_data.get("session_id"),
+            milestone_data.get("capability_refs", []),
+            milestone_data.get("fault_refs", []),
+            milestone_data.get("significance"),
+            emb,
+        ))
+        ms_id = cur.fetchone()[0]
+    conn.commit()
+    cur.close()
+    conn.close()
+    return ms_id
 
 
 # ---------------------------------------------------------------------------
@@ -848,14 +1121,21 @@ if __name__ == "__main__":
         print("  milestones                   List recent milestones")
         print("  checkpoints                  List pending checkpoints")
         print("  search <table> <query>       Semantic search across table")
+        print("  hybrid-search <table> <query>  Hybrid FTS+vector search (Fase 4)")
         print("  tech_kb [--semantic] [q]     Search tech_knowledge_base")
         print("  tech_kb_get <id>             Get single tech_kb entry")
         print("  refs                         List active identity refs (faults, caps, milestones)")
         print()
         print("Mutation commands (avoids SQL/Python sandbox):")
         print("  insert-checkpoint <json>     Insert checkpoint (auto-fills session_id from env)")
+        print("  merge-checkpoint <json>      Insert or merge into pending checkpoint of same territory")
         print("  update-checkpoint <id> <k=v> Update checkpoint fields (k=v,k=v,...)")
         print("  close-checkpoint <id> [ins]  Mark checkpoint as concluded")
+        print("  insert-milestone <json>      Insert identity milestone")
+        print("  insert-tech-kb <json>        Insert tech_kb entry")
+        print("  insert-fault <json>          Insert identity fault")
+        print("  update-tech-kb <id> <k=v>    Update tech_kb fields (k=v,k=v,...)")
+        print("  update-fault <id> <k=v>      Update fault fields (k=v,k=v,...)")
         print("  delete-checkpoint <id>       Hard delete checkpoint")
         print("  delete-tech-kb <id>          Hard delete tech_kb entry")
         print("  delete-fault <id>            Hard delete fault")
@@ -897,14 +1177,63 @@ if __name__ == "__main__":
             "capabilities": "agent_capabilities",
             "milestones": "identity_milestones",
             "deliveries": "identity_deliveries",
+            "tech_kb": "tech_knowledge_base",
+            "tech-knowledge": "tech_knowledge_base",
+            "tech_knowledge_base": "tech_knowledge_base",
         }
         table = table_map.get(raw_table, raw_table)
         rows = semantic_search(table, query_text)
-        for r in rows:
-            print(f"  {r['id'][:8]} {r['display']}: sim={r['similarity']:.3f}")
+        if "--json" in sys.argv or "-j" in sys.argv:
+            import json as _json
+            output = []
+            for r in rows:
+                output.append({"id": r["id"], "display": r["display"], "similarity": round(r["similarity"], 3)})
+            print(_json.dumps(output, ensure_ascii=False))
+        else:
+            for r in rows:
+                print(f"  {r['id']} {r['display']}: sim={r['similarity']:.3f}")
+
+    elif cmd == "hybrid-search" and len(sys.argv) >= 4:
+        raw_table = sys.argv[2]
+        query_text = sys.argv[3]
+        table_map = {
+            "checkpoints": "session_checkpoints",
+            "faults": "identity_faults",
+            "capabilities": "agent_capabilities",
+            "milestones": "identity_milestones",
+            "deliveries": "identity_deliveries",
+            "tech_kb": "tech_knowledge_base",
+            "tech-knowledge": "tech_knowledge_base",
+            "tech_knowledge_base": "tech_knowledge_base",
+        }
+        table = table_map.get(raw_table, raw_table)
+        rows = hybrid_search(table, query_text)
+        if "--json" in sys.argv or "-j" in sys.argv:
+            import json as _json
+            output = []
+            for r in rows:
+                output.append({
+                    "id": r["id"], "display": r["display"],
+                    "fts_score": round(r["fts_score"], 4),
+                    "vector_score": round(r["vector_score"], 4),
+                    "similarity": round(r["similarity"], 4),
+                })
+            print(_json.dumps(output, ensure_ascii=False))
+        else:
+            for r in rows:
+                print(f"  {r['id']} {r['display']}: score={r['similarity']:.4f} (fts={r['fts_score']:.4f} vec={r['vector_score']:.4f})")
 
     elif cmd == "tech_kb":
         if len(sys.argv) >= 3:
+            arg = sys.argv[2]
+            # If arg looks like a UUID -> route to get_tech_kb (single entry by ID)
+            if re.match(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', arg, re.I):
+                entry = get_tech_kb(arg)
+                if entry:
+                    _print_tech_kb_full(entry)
+                else:
+                    print("Entry not found")
+                sys.exit(0)
             use_semantic = "--semantic" in sys.argv or "-s" in sys.argv
             args = [a for a in sys.argv[2:] if not a.startswith('-')]
             query_text = args[0] if args else None
@@ -920,9 +1249,7 @@ if __name__ == "__main__":
     elif cmd == "tech_kb_get" and len(sys.argv) >= 3:
         entry = get_tech_kb(sys.argv[2])
         if entry:
-            print(f"Name: {entry['name']}")
-            print(f"Category: {entry['category']}")
-            print(f"Content: {str(entry.get('content',''))[:200]}")
+            _print_tech_kb_full(entry)
         else:
             print("Entry not found")
 
@@ -946,10 +1273,21 @@ if __name__ == "__main__":
 
     # ---- MUTATION COMMANDS ----
 
-    elif cmd == "insert-checkpoint" and len(sys.argv) >= 3:
-        cp_data = json.loads(sys.argv[2])
+    elif cmd == "insert-checkpoint":
+        if len(sys.argv) >= 3:
+            cp_data = json.loads(sys.argv[2])
+        else:
+            cp_data = _read_input()
         cp_id = insert_checkpoint(cp_data)
         print(f"Inserted: {cp_id}")
+
+    elif cmd == "merge-checkpoint":
+        if len(sys.argv) >= 3:
+            cp_data = json.loads(sys.argv[2])
+        else:
+            cp_data = _read_input()
+        cp_id = merge_checkpoint(cp_data)
+        print(f"Merged: {cp_id}")
 
     elif cmd == "update-checkpoint" and len(sys.argv) >= 4:
         cp_id = sys.argv[2]
@@ -987,6 +1325,50 @@ if __name__ == "__main__":
         # For TEXT[] column, psycopg2 adapts Python list natively
         update_checkpoint(cp_id, {"tags": _merged})
         print(f"Tagged checkpoint {cp_id} — added: {tags_list}, total: {_merged}")
+
+    elif cmd == "insert-milestone":
+        if len(sys.argv) >= 3:
+            ms_data = json.loads(sys.argv[2])
+        else:
+            ms_data = _read_input()
+        ms_id = insert_milestone(ms_data)
+        print(f"Milestone inserted: {ms_id}")
+
+    elif cmd == "insert-tech-kb":
+        if len(sys.argv) >= 3:
+            kb_data = json.loads(sys.argv[2])
+        else:
+            kb_data = _read_input()
+        kb_id = insert_tech_kb(kb_data)
+        print(f"TechKB inserted: {kb_id}")
+
+    elif cmd == "insert-fault":
+        if len(sys.argv) >= 3:
+            fault_data = json.loads(sys.argv[2])
+        else:
+            fault_data = _read_input()
+        fault_id = insert_fault(fault_data)
+        print(f"Fault inserted: {fault_id}")
+
+    elif cmd == "update-tech-kb" and len(sys.argv) >= 4:
+        kb_id = sys.argv[2]
+        updates = {}
+        for pair in sys.argv[3].split(","):
+            if "=" in pair:
+                k, v = pair.split("=", 1)
+                updates[k.strip()] = v.strip()
+        result = update_tech_kb(kb_id, updates)
+        print(f"Updated tech_kb: {result}")
+
+    elif cmd == "update-fault" and len(sys.argv) >= 4:
+        fault_id = sys.argv[2]
+        updates = {}
+        for pair in sys.argv[3].split(","):
+            if "=" in pair:
+                k, v = pair.split("=", 1)
+                updates[k.strip()] = v.strip()
+        result = update_fault(fault_id, updates)
+        print(f"Updated fault: {result}")
 
     elif cmd == "delete-checkpoint" and len(sys.argv) >= 3:
         delete_checkpoint(sys.argv[2])

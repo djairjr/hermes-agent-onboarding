@@ -121,7 +121,8 @@ full CRUD for all identity tables:
 
 **INSERT:**
 ```python
-import sys; sys.path.insert(0, os.path.expanduser('~/.hermes/scripts'))
+import sys; # Import from config-dependent path
+# sys.path.insert(0, os.path.expanduser('~/.hermes/scripts'))
 from identity_db import insert_fault, insert_checkpoint
 
 # Register a fault
@@ -223,7 +224,8 @@ the identity layer **must not degrade**. The following rules apply:
      schema mismatch. Fix the helper script first, then retry the INSERT locally.
      Falling back to Supabase for identity storage breaks the layer separation and
      creates orphans that must be manually reconciled later.
-   - **Test:** if `docker exec openbrain-postgres psql` works but INSERT fails
+   - **Test:** if `# Use identity CLI instead of direct SQL
+python3 ~/.hermes/scripts/identity_db.py` works but INSERT fails
      with constraint violation, it is a schema failure, not a connection failure.
 
 ### Successful Preflight Verification Example
@@ -240,7 +242,7 @@ preflight is working.
 
 ## Startup Scan — Compose USER.md and PERSONALITY.md dynamically
 
-**IMPORTANT:** This scan runs as part of `supabase-startup-protocol` Stage 0B.
+**IMPORTANT:** This scan runs as part of `hermes-startup-protocol` Stage 0B.
 Must run AFTER the general scan, BEFORE any user response.
 
 ### Step 1 — Query active faults (local pgvector)

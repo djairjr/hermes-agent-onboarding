@@ -76,7 +76,7 @@ tábula rasa a cada sessão — sem memória de erros, sem crescimento, sem cons
 | session_checkpoints | Tabela pgvector | Local | Marcas intencionais — território, modo, intent + embedding |
 | context-bridge | Skill | Ambos | Injeção de contexto multi-fonte (pgvector local para identidade + Supabase para tech_kb) |
 | checkpoint-workflow | Skill | pgvector local | Ciclo de vida de checkpoint |
-| supabase-startup-protocol | Skill | Ambos | Varredura — identidade do pgvector local, tech_kb do Supabase |
+| hermes-startup-protocol | Skill | Ambos | Varredura — identidade do pgvector local, tech_kb do Supabase |
 | SOUL.md | Arquivo tier estável | Sistema local | Contramedidas severity >= 4 como regras de comportamento |
 
 ### Tipos de Falha Detectados
@@ -692,7 +692,7 @@ e a injecao imediata; as tabelas sao o material de treino.
 - identity-self-audit — Stage 0 (auto-detecta 8 tipos de falha)
 - identity-cqrs — Stage 0 (tradução relacional → contexto)
 - context-bridge — Stage 0 (injeção de contexto multi-fonte)
-- supabase-startup-protocol — varredura obrigatória
+- hermes-startup-protocol — varredura obrigatória
 - checkpoint-workflow — Protocolo de ciclo de vida de checkpoint
 - session_checkpoints — Tabela no Supabase
 - golden-rules — R0b, R22, R28

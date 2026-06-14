@@ -43,7 +43,7 @@ FIM DA SESSÃO (ou a qualquer momento)
 
 ## PARTE 1 — STARTUP: Recuperação de Contexto
 
-### Consulta principal (no scan de startup do supabase-startup-protocol)
+### Consulta principal (no scan de startup do hermes-startup-protocol)
 
 ```sql
 -- Último checkpoint pendente (norte da sessão)

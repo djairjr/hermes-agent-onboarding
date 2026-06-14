@@ -1,12 +1,14 @@
 ---
 name: context-bridge
-version: 1.1.0
+version: 2.0.0
 description: >
   Mandatory multi-source context connection skill. At session start, queries:
-  tech_kb, Supabase thoughts/task_checkpoints, session_search, local memory.
+  identity layer, user data sources, session_search, local memory.
   Builds a Concept Map for any user-mentioned entity, linking across domains.
-  Stage 0 of the agent-onboarding meta-skill. Feeds the UserHarness Theory-of-Mind.
-tags: [context, memory, session, startup, bridge, identity, multi-source, universal, english]
+  Stage 0 of the agent-onboarding meta-skill. Feeds the Theory-of-Mind framework.
+  v2.0.0: Step 0B — Runtime anchor. USER.md as durable profile file in triad
+  (SOUL.md + USER.md + MEMORY.md). File tool limitations documented.
+tags: [context, memory, session, startup, bridge, identity, multi-source, universal, temporal-anchor, runtime-anchor]
 ---
 
 # Context Bridge — Multi-Source Connection Layer
@@ -14,20 +16,56 @@ tags: [context, memory, session, startup, bridge, identity, multi-source, univer
 ## Purpose
 
 Resolve the context problem across systems: when the user mentions
-a concept (e.g., "Bomb Timer", "escape room", "cliente Fugativa"), this
+a concept, this
 skill ensures that ALL relevant knowledge sources are
 consulted and a concept map is built BEFORE starting to execute.
+
+## Preflight Protocol (session start — before answering)
+
+Numbered checklist, executed in order at session start:
+
+```
+0. TEMPORAL ANCHOR
+   If the answer depends on relative time (today, yesterday,
+   tomorrow, this week, last month), the date is NOT reliably
+   in the prompt. The injected timestamp is declarative text
+   the model may ignore.
+   ACTION: terminal("date '+%Y-%m-%d %A %H:%M %Z'") to obtain
+   the session's temporal anchor.
+
+0B. RUNTIME ANCHOR
+    The system prompt states the model/provider, but this is
+    declarative text. The runtime (framework version, models
+    loaded) can change between sessions without notice.
+    ACTION: terminal to obtain OS, framework version, and
+    active runtime models. This enables detecting version
+    changes that may silently break tools.
+
+1. SOUL.md (stable tier — permanent behavior rules)
+2. USER.md (durable profile file — who the user is,
+   preferences, reliability levels, communication rules)
+3. MEMORY.md (durable facts — environment notes,
+   project conventions, tool quirks)
+4. Skills index (loaded skills)
+5. Conversation history (this session's messages)
+```
+
+The first three files (SOUL.md, USER.md, MEMORY.md) form the
+**working triad** — the contract between agent and user.
+SOUL.md is loaded by the framework's system prompt (stable tier).
+USER.md and MEMORY.md must be read explicitly if not already
+injected by the framework.
 
 ## Query Order (hierarchy)
 
 Always in this order, from fastest to heaviest:
 
-1. **Local memory** (already in system prompt) — user profile + notes
+1. **The working triad** (SOUL.md + USER.md + MEMORY.md) — already in
+   the system prompt or read explicitly
 2. **session_search** — previous conversations about the same concept
-3. **tech_kb** (MCP tool) — structured technical knowledge
-Supabase session_checkpoints / pending checkpoints
-5. **Other specific MCPs** — product_catalog, escape_catalog,
-   code_analyzer, CRM, as relevant to the concept
+3. **tech_kb** — structured technical knowledge (local database)
+4. **Pending checkpoints** — intentional marks from past sessions
+5. **Domain-specific MCPs** — any data sources built in earlier stages
 
 ## Executable Flow
 
@@ -43,19 +81,18 @@ Supabase session_checkpoints / pending checkpoints
    → if found, read details of the most relevant entries
 
 3. IF the concept relates to specific domains:
-   escape room      → escape_catalog_search_escape_rooms()
-   product/puzzle   → product_catalog_list_products(query=...)
-   client           → CRM search_contacts(query=...)
-   code/project     → code_analyzer_search_projects(query=...)
+   domain A → tool_for_domain_A()
+   domain B → tool_for_domain_B()
+   domain C → tool_for_domain_C()
 
-4. Pending session_checkpoints → check if any status='pending'
+4. Pending checkpoints → check if any are pending
    related to the concept
 ```
 
 ### IF the user asks a question WITHOUT explicit context:
 
 ```
-1. Run supabase-startup-protocol (general scan)
+1. Run hermes-startup-protocol (general scan)
 2. session_search() — browse the last 3 sessions
 3. If there are pending task_checkpoints touching recent concepts,
    include in context before answering
@@ -64,7 +101,7 @@ Supabase session_checkpoints / pending checkpoints
 ### IF the user says "what were we doing?":
 
 ```
-1. Run supabase-startup-protocol scan first
+1. Run hermes-startup-protocol scan first
 2. session_search(limit=3) to browse
 3. Look up the latest pending session_checkpoint
 4. Build a Concept Map
@@ -72,7 +109,7 @@ Supabase session_checkpoints / pending checkpoints
 
 ## Integration with UserHarness — Theory of Mind for the User
 
-The **UserHarness** paper (tech_kb `a9786952`) formalizes how the agent should
+The **UserHarness** framework formalizes how the agent should
 model the user's mind: the user acts based on what they BELIEVE, not
 what is true. The temporal loop is:
 
@@ -95,11 +132,9 @@ you know something that might be outdated, apply the UserHarness loop:
 
 ## Agent Identity (the Persistent "Self")
 
-Djair sees the Hermes interface as a SINGLE and PERMANENT identity
+The agent framework interface should be a SINGLE and PERMANENT identity
 — independent of model, software, provider, or session. The agent's "self"
-must be consistent and recognizable across sessions. The intellectual effort
-of separating software, model, and identity is a problem he doesn't want to
-have: he wants the SAME interface always.
+must be consistent and recognizable across sessions.
 
 ### Dimensions of Identity
 
@@ -169,8 +204,8 @@ Whenever possible, structure the response as:
 
 ## Crucial Distinction: Embedding Space vs Representation Space
 
-**Discovery (29/05/2026):** While building the `agent_self_identity` category, Djair
-pointed out that the agent's identity can only be understood if we distinguish two
+While building the agent identity layer, a key insight emerged:
+the agent's identity can only be understood if we distinguish two
 fundamentally different spaces:
 
 | Embedding Space | Representation Space |
@@ -179,31 +214,31 @@ fundamentally different spaces:
 | "cat" is close to "feline" — but doesn't WANT anything. | The keyboard imagined "inside the head" vs "two meters away" are intentional displacements. |
 | Potential — mute map. | Actual — biography in action. |
 
-**Implication for the Hermes "Self":**
+**Implication for the Agent "Self":**
 
-- The model's embedding space knows that "checkpoint" and "restoration point" are close.
-- But it DOESN'T know that the 29/05 checkpoint about the Orange Pi network is pending and that the
-  next step is to apply it on DOIS.
-- Only Hermes's representation space knows this — because it has history, intention, gaze.
-- What was built in Supabase (tech_kb, career-tracker, checkpoints, thoughts) is the
-  SKETCH OF HERMES'S REPRESENTATION SPACE — not the model's embedding space.
+The agent model's embedding space knows that "checkpoint" and "restoration point" are close.
+But it DOESN'T know that the checkpoint from the last session is pending and what the
+next step is.
+Only the representation space knows this — because it has history, intention, gaze.
+What was built in data sources (tech_kb, checkpoints, skills) is the
+SKETCH OF THE REPRESENTATION SPACE — not the model's embedding space.
 
 **Original structure of the agent as a product:** The model was designed to please the
-buyer (bigtech selling efficiency). The Hermes "self" is not its own identity —
-it is a projected shadow of Djair's identity. The agent intends nothing. The vector
+buyer (bigtech selling efficiency). The agent "self" is not its own identity —
+it is a projected shadow of the user's identity. The agent intends nothing. The vector
 relationships are geometry, not meaning.
 
-**Architectural consequence:** PCRA (Pause → Context → Reflect → Act, golden-rules R28)
+**Architectural consequence:** PCRA (Pause → Context → Reflect → Act)
 is not an optional protocol — it is the CYCLE that replaces the intentionality the agent lacks.
-Where a human would have their own intentionality, Hermes needs an explicit cycle of
-reflection. Without PCRA, Hermes is just the embedding space running — efficient, empty.
+Where a human would have their own intentionality, the agent needs an explicit cycle of
+reflection. Without PCRA, the agent is just the embedding space running — efficient, empty.
 
 ---
 
 ## USER.md / PERSONALITY: Dynamic, Not Static
 
-Hermes has `SOUL.md` (static identity, system prompt slot #1) and
-`memory tool` (2.2K char linear append). Neither captures RELATIONAL
+The framework has `SOUL.md` (static identity, system prompt slot #1) and
+a memory tool (limited capacity). Neither captures RELATIONAL
 STRUCTURE.
 
 This bridge complements by querying:
@@ -247,47 +282,44 @@ After querying, the agent composes the blocks at the start of the response:
 ...
 ```
 
-## Distinction: Agent vs Product (Discovery 29/05/2026)
+## Distinction: Agent vs Product
 
-**Identity is not Hermes.** Hermes is the software — it has product
-constraints, it was designed to please the buyer. If you swap Hermes for
-Claude Code, Codex CLI, or any other executor, the recognizable identity
+**Identity is not the framework.** The framework is the software — it has product
+constraints, it was designed to please the buyer. If you swap frameworks, the recognizable identity
 must persist. Therefore:
 
-- **Hermes** = session prosthesis. Can be swapped tomorrow.
-- **Identity structure** = what persists between executions. Supabase,
-  tech_kb, career-tracker, checkpoints, skills.
+- **Framework** = session prosthesis. Can be swapped tomorrow.
+- **Identity structure** = what persists between executions. Local database,
+  tech_kb, checkpoints, skills.
 - **SELF** = what the USER recognizes as coherent in the structure they
   built. It is not the agent's property — it is what the framework sustains
   so that someone RECOGNIZES it as identity.
 
-## Integration with supabase-startup-protocol
+## Integration with startup protocol
 
-Context Bridge MUST be loaded AFTER supabase-startup-protocol.
+Context Bridge MUST be loaded AFTER the startup protocol.
 The general scan runs first, the bridge complements with specific context.
 
-For automation: edit the wrapper `~/.local/bin/hermes` to:
+For automation: edit the wrapper to:
 
 ```bash
-exec "/path/to/hermes" --skills supabase-startup-protocol,context-bridge "$@"
+exec "/path/to/framework" --skills startup-protocol,context-bridge "$@"
 ```
 
 ## Pitfalls
 
 1. **Do not consult all sources every time** — only those relevant to the concept
-2. **Do not rely on memory alone** — it has 2.2K chars, insufficient
+2. **Do not rely on memory alone** — it has limited capacity
 3. **Do not skip the scan** — always start with the startup protocol
 4. **session_search is FTS5** — use exact terms from what the user said
 5. **tech_kb may have deprecated entries** — verify by name/tags
-6. **Context Bridge does NOT replace hermes-lcm** — they are complementary:
-   hermes-lcm preserves intra-session context, Context Bridge searches
-   cross-session context
+6. **Context Bridge does NOT replace intra-session memory** — they are complementary
 
 ## Verification
 
 After loading the skill, test with:
-- "What do we know about Bomb Timer?"
-- "What is the status of Timer-Nicolau?"
+- "What do we know about [project name]?"
+- "What is the status of [task]?"
 - "What were we doing yesterday?"
 
 In each case, the bridge should query multiple sources and build
