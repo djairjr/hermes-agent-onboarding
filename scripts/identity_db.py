@@ -22,9 +22,9 @@ import requests
 # ---------------------------------------------------------------------------
 LOCAL_HOST = os.environ.get("PGVECTOR_HOST", "localhost")
 LOCAL_PORT = int(os.environ.get("PGVECTOR_PORT", "5433"))
-LOCAL_DB = os.environ.get("PGVECTOR_DB", "openbrain")
+LOCAL_DB = os.environ.get("PGVECTOR_DB", "agent_identity")
 LOCAL_USER = os.environ.get("PGVECTOR_USER", "postgres")
-LOCAL_PASS = os.environ.get("PGVECTOR_PASS", "PGVECTOR_PASS_PLACEHOLDER")
+LOCAL_PASS = os.environ.get("PGVECTOR_PASS", "")
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434/api/embed")
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text-v2-moe")
