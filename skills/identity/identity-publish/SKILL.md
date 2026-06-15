@@ -15,7 +15,7 @@ Execute when identity layer (identity_db.py, skills, scripts, schema, SOUL.md pa
 Before any commit, run:
 
 ```bash
-cd /mnt/d/Users/djair/Documents/CodeBase/GitHub/hermes-agent-onboarding
+cd /path/to/hermes-agent-onboarding
 
 # 1. Hardcoded credentials
 grep -rn "password\s*=\|PASS\s*=\|secret\s*=\|api_key\s*=\|token\s*=" scripts/ --include="*.py" 2>/dev/null | grep -iv "os.environ\|getenv\|env\|get_pass" | grep -v "token_usage\|token_estimate"
@@ -64,7 +64,7 @@ Types: `feat`, `fix`, `schema`, `docs`, `refactor`, `perf`
 ## Push
 
 ```bash
-cd /mnt/d/Users/djair/Documents/CodeBase/GitHub/hermes-agent-onboarding
+cd /path/to/hermes-agent-onboarding
 git add --all
 git commit -S -m "..."
 git push

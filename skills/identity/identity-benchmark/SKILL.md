@@ -31,7 +31,7 @@ source ~/.hermes/hermes-agent/venv/bin/activate
 
 python3 -c "
 import sys, json, subprocess
-sys.path.insert(0, '/home/djairguilherme/.hermes/scripts')
+sys.path.insert(0, '~/.hermes/scripts')
 from identity_db import connect
 
 conn = connect()
@@ -105,7 +105,7 @@ source ~/.hermes/hermes-agent/venv/bin/activate
 
 python3 -c "
 import sys, json
-sys.path.insert(0, '/home/djairguilherme/.hermes/scripts')
+sys.path.insert(0, '~/.hermes/scripts')
 from identity_db import connect, insert_tech_kb
 
 # Get last two benchmark snapshots
