@@ -170,4 +170,11 @@ Formato JSONL:
 
 **Logs vazios:** Verificar se `~/.hermes/logs/` existe e tem permissão de escrita.
 
-**Erro "SUPERVISOR_BLOCK":** O hook `pre_tool_call` bloqueou uma ação porque há tag `<supervisor>` não processada. Processe o supervisor e tente novamente.
+**Erro "SUPERVISOR_BLOCK":** O hook `pre_tool_call` bloqueou uma ação porque há tag `<supervisor>` não processada ou um padrão de erro conhecido foi detectado. Processe o supervisor e tente novamente.
+
+## Referências
+
+- **Vinay (2025)** — "Failure Modes in LLM Systems: A System-Level Taxonomy for Reliable AI Applications" (arXiv:2511.19933v2). Taxonomia de 15 failure modes que validam nossa abordagem.
+- **Djair Guilherme (2026)** — "The LLM Industrial Complex: A Critical Analysis from the Trenches" (Substack). Análise crítica dos LLMs como dispositivos de qualidade inferior ao compilador, fundamentando a necessidade de uma camada de auditoria externa.
+- **OWASP Top 10 for LLM Applications (2023-2024)** — LLM01 a LLM10 cobrem riscos de segurança que complementam nossa taxonomia de falhas comportamentais.
+- **Tech_kb entries:** `7a4fad5c` (9 vícios de fábrica), `92518269` (Vinay 2025), `62728b5c` (artigo Substack).
