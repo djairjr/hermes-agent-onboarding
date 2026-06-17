@@ -17,6 +17,7 @@ import json
 import logging
 import re
 import threading
+from typing import Any
 
 from tools.registry import registry
 
@@ -98,8 +99,9 @@ def _handle_tool(args: dict, **kw) -> str:
 
 # ── Hooks ───────────────────────────────────────────────
 
-def _on_pre_tool_call(ctx, tool_name: str, args: dict,
-                      session_id: str = None, **kw) -> None:
+def _on_pre_tool_call(*, tool_name: str = "", args: Any = None,
+                      session_id: str = "", task_id: str = "",
+                      tool_call_id: str = "", **kw) -> None:
     """
     Hook pre_tool_call: executado ANTES de cada tool call.
 
@@ -175,8 +177,10 @@ def _on_pre_tool_call(ctx, tool_name: str, args: dict,
         logger.warning("Erro no hook pre_tool_call: %s", e)
 
 
-def _on_post_tool_call(ctx, tool_name: str, args: dict,
-                       result: str, session_id: str = None, **kw) -> None:
+def _on_post_tool_call(*, tool_name: str = "", args: Any = None,
+                       result: Any = None, session_id: str = "",
+                       task_id: str = "", tool_call_id: str = "",
+                       **kw) -> None:
     """
     Hook post_tool_call: executado APÓS cada tool call.
 
