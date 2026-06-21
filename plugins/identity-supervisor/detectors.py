@@ -121,7 +121,7 @@ def detector_4_especulacao(reflection: str, tool_history: list,
 def detector_5_fechamento_prematuro(reflection: str, tool_history: list,
                                      failed_attempts: list) -> Optional[dict]:
     """D5: Declarou subgoal completo mas ha tool failures recentes?"""
-    if "completo? SIM" not in reflection.lower() and "esta completo? sim" not in reflection.lower():
+    if "completo? sim" not in reflection.lower() and "esta completo? sim" not in reflection.lower():
         return None
     recent_failures = [t for t in tool_history[-5:]
                        if t.get("error") or t.get("exit_code", 0) != 0]
