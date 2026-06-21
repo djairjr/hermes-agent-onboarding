@@ -22,9 +22,9 @@ import requests
 # ---------------------------------------------------------------------------
 LOCAL_HOST = os.environ.get("PGVECTOR_HOST", "localhost")
 LOCAL_PORT = int(os.environ.get("PGVECTOR_PORT", "5433"))
-LOCAL_DB = os.environ.get("PGVECTOR_DB", "agent_identity")
+LOCAL_DB = os.environ.get("PGVECTOR_DB", "openbrain")
 LOCAL_USER = os.environ.get("PGVECTOR_USER", "postgres")
-LOCAL_PASS = os.environ.get("PGVECTOR_PASS", "")
+LOCAL_PASS = os.environ.get("PGVECTOR_PASS", "***PG_PASSWORD***")
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434/api/embed")
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text-v2-moe")
@@ -224,7 +224,8 @@ def update_checkpoint(cp_id, updates):
                "next_step", "blocker", "tags", "capability_refs", "fault_refs",
                "milestone_refs", "decisions", "value_amount", "value_currency",
                "deleted_at", "working_dir", "repo_path",
-               "model", "provider", "token_usage", "folded_summary"}
+               "model", "provider", "token_usage", "folded_summary",
+               "failed_attempts", "abandoned_reasoning", "next_step_command"}
 
     valid_updates = {k: v for k, v in updates.items() if k in allowed}
     if not valid_updates:
@@ -304,7 +305,8 @@ def update_fault(fault_id, updates):
 
     allowed = {"fault_type", "symptom", "root_cause", "blocks",
                "evidence_session", "evidence_quote", "refs",
-               "countermeasure", "severity", "trigger_pattern"}
+               "countermeasure", "severity", "trigger_pattern",
+               "bias_category"}
 
     valid_updates = {k: v for k, v in updates.items() if k in allowed}
     if not valid_updates:
@@ -419,6 +421,11 @@ def insert_checkpoint(cp_data):
         hermes_sid = os.environ.get("HERMES_SESSION_ID")
         if hermes_sid:
             cp_data["session_id"] = hermes_sid
+
+    # Auto-fill occurred_at if not provided (NOT NULL column)
+    if not cp_data.get("occurred_at"):
+        from datetime import datetime as _dt
+        cp_data["occurred_at"] = _dt.now().strftime('%Y-%m-%dT%H:%M:%S+00:00')
 
     emb_text = " | ".join(str(cp_data.get(k, "")) for k in ["territory", "vector_intent", "discovery"] if cp_data.get(k))
     emb = make_embedding(emb_text)
@@ -650,14 +657,45 @@ def _print_tech_kb_full(entry):
 
 def insert_tech_kb(entry_data):
     """
-    Insert a new tech_kb entry. Required fields: name, category.
+    Insert a new tech_kb entry. Required fields: name, category, content (non-empty).
     Auto-generates embedding based on name + content summary.
+    Raises ValueError with a useful message if required fields are missing.
     """
+    if not entry_data.get("name"):
+        raise ValueError(
+            "insert_tech_kb: 'name' is required. "
+            "Provide a short, descriptive title for the entry."
+        )
+    if not entry_data.get("category"):
+        raise ValueError(
+            "insert_tech_kb: 'category' is required. "
+            "Allowed categories: reference, pattern, guide, analysis, config, architecture, lessons_learned."
+        )
+    content = entry_data.get("content")
+    if content is None or content == "" or content == {}:
+        raise ValueError(
+            "insert_tech_kb: 'content' is required and must be non-empty. "
+            "Provide a dict with at least 'synthesis' (1-3 sentence summary). "
+            "Empty content produces entries that cannot be retrieved semantically."
+        )
+    # Accept content as dict OR JSON string (normalize to dict)
+    if isinstance(content, str):
+        try:
+            content = json.loads(content)
+        except json.JSONDecodeError as e:
+            raise ValueError(
+                f"insert_tech_kb: 'content' was a string but not valid JSON: {e}. "
+                "Provide content as a dict, or as a JSON string."
+            )
+    if not isinstance(content, dict):
+        raise ValueError(
+            f"insert_tech_kb: 'content' must be a dict or JSON string, got {type(content).__name__}."
+        )
+
     conn = connect()
     cur = conn.cursor()
 
     emb_text = entry_data.get("name", "")
-    content = entry_data.get("content", {})
     if isinstance(content, dict):
         emb_text += " | " + content.get("synthesis", "")[:500]
     else:
@@ -704,7 +742,18 @@ def update_tech_kb(entry_id, updates):
 
     valid_updates = {k: v for k, v in updates.items() if k in allowed}
     if not valid_updates:
-        raise ValueError("Nenhum campo válido para atualizar")
+        if not updates:
+            raise ValueError(
+                "update_tech_kb: 'updates' dict is empty. "
+                "Provide at least one field to update. "
+                f"Allowed fields: {sorted(allowed)}"
+            )
+        invalid_keys = set(updates.keys()) - allowed
+        raise ValueError(
+            f"update_tech_kb: no valid fields to update. "
+            f"Invalid keys provided: {sorted(invalid_keys)}. "
+            f"Allowed fields: {sorted(allowed)}"
+        )
 
     conn = connect()
     cur = conn.cursor()
@@ -780,31 +829,55 @@ def hybrid_search(table, query_text, limit=5, threshold=0.05,
         "agent_capabilities": "name",
         "identity_milestones": "title",
         "identity_deliveries": "title",
+        "tech_knowledge_base": "name",
     }
-    display_col = display_map.get(table, "id")
+    display_col = display_map.get(table)
 
-    sql = f"""
-        SELECT id, {display_col} AS display,
-               fts_score, vector_score, score AS similarity
-        FROM (
-            SELECT DISTINCT ON (sub.id) sub.id, sub.{display_col},
-                   COALESCE(ts_rank(sub.tsv, sub.tsq), 0) AS fts_score,
-                   COALESCE(GREATEST(0, 1 - (sub.embedding <=> %s::vector)), 0) AS vector_score,
-                   (COALESCE(ts_rank(sub.tsv, sub.tsq), 0) * %s +
-                    COALESCE(GREATEST(0, 1 - (sub.embedding <=> %s::vector)), 0) * %s) AS score
+    if display_col:
+        sql = f"""
+            SELECT deduped.id, deduped.display,
+                   deduped.fts_score, deduped.vector_score, deduped.score AS similarity
             FROM (
-                SELECT id, {display_col}, tsv, embedding,
-                       plainto_tsquery('portuguese', %s) AS tsq
-                FROM agent_identity.{table}
-                WHERE embedding IS NOT NULL
-                  AND (tsv @@ plainto_tsquery('portuguese', %s)
-                       OR 1 - (embedding <=> %s::vector) >= %s)
-            ) sub
-            ORDER BY sub.id, score DESC
-        ) deduped
-        ORDER BY score DESC
-        LIMIT %s
-    """
+                SELECT DISTINCT ON (sub.id) sub.id, sub.{display_col} AS display,
+                       COALESCE(ts_rank(sub.tsv, sub.tsq), 0) AS fts_score,
+                       COALESCE(GREATEST(0, 1 - (sub.embedding <=> %s::vector)), 0) AS vector_score,
+                       (COALESCE(ts_rank(sub.tsv, sub.tsq), 0) * %s +
+                        COALESCE(GREATEST(0, 1 - (sub.embedding <=> %s::vector)), 0) * %s) AS score
+                FROM (
+                    SELECT id, {display_col}, tsv, embedding,
+                           plainto_tsquery('portuguese', %s) AS tsq
+                    FROM agent_identity.{table}
+                    WHERE embedding IS NOT NULL
+                      AND (tsv @@ plainto_tsquery('portuguese', %s)
+                           OR 1 - (embedding <=> %s::vector) >= %s)
+                ) sub
+                ORDER BY sub.id, score DESC
+            ) deduped
+            ORDER BY score DESC
+            LIMIT %s
+        """
+    else:
+        sql = f"""
+            SELECT deduped.id, deduped.fts_score, deduped.vector_score, deduped.score AS similarity
+            FROM (
+                SELECT DISTINCT ON (sub.id) sub.id,
+                       COALESCE(ts_rank(sub.tsv, sub.tsq), 0) AS fts_score,
+                       COALESCE(GREATEST(0, 1 - (sub.embedding <=> %s::vector)), 0) AS vector_score,
+                       (COALESCE(ts_rank(sub.tsv, sub.tsq), 0) * %s +
+                        COALESCE(GREATEST(0, 1 - (sub.embedding <=> %s::vector)), 0) * %s) AS score
+                FROM (
+                    SELECT id, tsv, embedding,
+                           plainto_tsquery('portuguese', %s) AS tsq
+                    FROM agent_identity.{table}
+                    WHERE embedding IS NOT NULL
+                      AND (tsv @@ plainto_tsquery('portuguese', %s)
+                           OR 1 - (embedding <=> %s::vector) >= %s)
+                ) sub
+                ORDER BY sub.id, score DESC
+            ) deduped
+            ORDER BY score DESC
+            LIMIT %s
+        """
     cur.execute(sql, (
         emb, fts_weight,
         emb, vector_weight,
@@ -991,6 +1064,124 @@ def get_active_identity_refs():
 
 
 # ---------------------------------------------------------------------------
+# Supervisor tracking functions
+# ---------------------------------------------------------------------------
+def record_failed_attempt(checkpoint_id, action, reason, timestamp=None):
+    """
+    Append a failed attempt to checkpoint's failed_attempts JSONB array.
+    Returns dict with checkpoint_id and the recorded entry.
+    """
+    cp_id = _resolve_uuid(checkpoint_id, "session_checkpoints")
+    conn = connect()
+    cur = conn.cursor()
+    from datetime import datetime as _dt
+    attempt = {
+        "action": action,
+        "reason": reason,
+        "timestamp": timestamp or _dt.now().strftime('%Y-%m-%dT%H:%M:%SZ')
+    }
+    cur.execute("""
+        UPDATE agent_identity.session_checkpoints
+        SET failed_attempts = COALESCE(failed_attempts, '[]'::jsonb) || %s::jsonb,
+            updated_at = now()
+        WHERE id = %s
+    """, (json.dumps([attempt]), cp_id))
+    if cur.rowcount == 0:
+        conn.rollback(); cur.close(); conn.close()
+        raise ValueError(f"Checkpoint {cp_id} não encontrado")
+    conn.commit(); cur.close(); conn.close()
+    return {"checkpoint_id": cp_id, "recorded": attempt}
+
+
+def record_abandoned_hypothesis(checkpoint_id, hypothesis, why_discarded, timestamp=None):
+    """
+    Append an abandoned hypothesis to checkpoint's abandoned_reasoning JSONB array.
+    Returns dict with checkpoint_id and the recorded entry.
+    """
+    cp_id = _resolve_uuid(checkpoint_id, "session_checkpoints")
+    conn = connect()
+    cur = conn.cursor()
+    from datetime import datetime as _dt
+    entry = {
+        "hypothesis": hypothesis,
+        "why_discarded": why_discarded,
+        "timestamp": timestamp or _dt.now().strftime('%Y-%m-%dT%H:%M:%SZ')
+    }
+    cur.execute("""
+        UPDATE agent_identity.session_checkpoints
+        SET abandoned_reasoning = COALESCE(abandoned_reasoning, '[]'::jsonb) || %s::jsonb,
+            updated_at = now()
+        WHERE id = %s
+    """, (json.dumps([entry]), cp_id))
+    if cur.rowcount == 0:
+        conn.rollback(); cur.close(); conn.close()
+        raise ValueError(f"Checkpoint {cp_id} não encontrado")
+    conn.commit(); cur.close(); conn.close()
+    return {"checkpoint_id": cp_id, "recorded": entry}
+
+
+def set_next_step_command(checkpoint_id, command):
+    """
+    Set the exact command/tool call for the next step on a checkpoint.
+    'command' deve ser o tool call ou shell command exato, copiável.
+    """
+    cp_id = _resolve_uuid(checkpoint_id, "session_checkpoints")
+    conn = connect()
+    cur = conn.cursor()
+    cur.execute("""
+        UPDATE agent_identity.session_checkpoints
+        SET next_step_command = %s, updated_at = now()
+        WHERE id = %s
+    """, (command, cp_id))
+    if cur.rowcount == 0:
+        conn.rollback(); cur.close(); conn.close()
+        raise ValueError(f"Checkpoint {cp_id} não encontrado")
+    conn.commit(); cur.close(); conn.close()
+    return {"checkpoint_id": cp_id, "next_step_command": command}
+
+
+def get_failed_attempts(ident, by_territory=False):
+    """
+    Get failed_attempts, abandoned_reasoning, and next_step_command from a
+    checkpoint. Se by_territory=True, ident é tratado como territory name e
+    busca o checkpoint pendente mais recente naquele território.
+    Retorna dict completo com os 3 campos + next_step.
+    """
+    conn = connect()
+    cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+    if by_territory:
+        cur.execute("""
+            SELECT id, territory, failed_attempts, abandoned_reasoning,
+                   next_step_command, next_step
+            FROM agent_identity.session_checkpoints
+            WHERE territory = %s AND status = 'pendente' AND deleted_at IS NULL
+            ORDER BY occurred_at DESC LIMIT 1
+        """, (ident,))
+    else:
+        cp_id = _resolve_uuid(ident, "session_checkpoints")
+        cur.execute("""
+            SELECT id, territory, failed_attempts, abandoned_reasoning,
+                   next_step_command, next_step
+            FROM agent_identity.session_checkpoints WHERE id = %s
+        """, (cp_id,))
+    row = cur.fetchone()
+    cur.close(); conn.close()
+    if not row:
+        raise ValueError(f"Checkpoint não encontrado: {ident}")
+    return {
+        "checkpoint_id": str(row["id"]),
+        "territory": row["territory"],
+        "failed_attempts": row["failed_attempts"] or [],
+        "abandoned_reasoning": row["abandoned_reasoning"] or [],
+        "next_step_command": row["next_step_command"],
+        "next_step": row["next_step"],
+    }
+
+
+# ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
 # Deletes
 # ---------------------------------------------------------------------------
 def delete_tech_kb(entry_id):
@@ -1109,7 +1300,7 @@ def insert_milestone(milestone_data):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
+    if len(sys.argv) < 2 or sys.argv[1] in ("--help", "-h"):
         print("Usage: identity_db.py <command> [args...]")
         print()
         print("Tag commands:")
@@ -1140,6 +1331,11 @@ if __name__ == "__main__":
         print("  delete-tech-kb <id>          Hard delete tech_kb entry")
         print("  delete-fault <id>            Hard delete fault")
         print("  enrich [--dry-run]           Run enrichment script")
+        print("  record-failed-attempt <id> <action> <reason>  Append failed attempt")
+        print("  record-abandoned-hypothesis <id> <h> <why>    Append abandoned hypothesis")
+        print("  set-next-step-command <id> <cmd>              Set exact next step command")
+        print("  get-failed-attempts <id>                     Get failures+hypotheses by UUID")
+        print("  get-failed-attempts --territory <name>        Get failures+hypotheses by territory")
         sys.exit(1)
 
     cmd = sys.argv[1]
@@ -1381,6 +1577,28 @@ if __name__ == "__main__":
     elif cmd == "delete-fault" and len(sys.argv) >= 3:
         delete_fault(sys.argv[2])
         print(f"Deleted fault: {sys.argv[2]}")
+
+    elif cmd == "record-failed-attempt" and len(sys.argv) >= 5:
+        result = record_failed_attempt(sys.argv[2], sys.argv[3], sys.argv[4])
+        import json as _j; print(_j.dumps(result, ensure_ascii=False))
+
+    elif cmd == "record-abandoned-hypothesis" and len(sys.argv) >= 5:
+        result = record_abandoned_hypothesis(sys.argv[2], sys.argv[3], sys.argv[4])
+        import json as _j; print(_j.dumps(result, ensure_ascii=False))
+
+    elif cmd == "set-next-step-command" and len(sys.argv) >= 4:
+        result = set_next_step_command(sys.argv[2], sys.argv[3])
+        import json as _j; print(_j.dumps(result, ensure_ascii=False))
+
+    elif cmd == "get-failed-attempts" and len(sys.argv) >= 3:
+        by_territory = "--territory" in sys.argv
+        if by_territory:
+            idx = sys.argv.index("--territory")
+            target = sys.argv[idx + 1] if idx + 1 < len(sys.argv) else sys.argv[2]
+        else:
+            target = sys.argv[2]
+        result = get_failed_attempts(target, by_territory=by_territory)
+        import json as _j; print(_j.dumps(result, ensure_ascii=False, indent=2))
 
     elif cmd == "enrich":
         import subprocess

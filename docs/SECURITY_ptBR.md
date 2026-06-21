@@ -146,7 +146,7 @@ if (!key || key !== Deno.env.get("FINANCE_MCP_KEY")) {
 ### 2.3 DEFAULT_USER_ID: Padrão Correto para Mono-Usuário
 
 **Contexto:** Este stack foi projetado para **mono-usuário** — apenas uma pessoa
-(Djair) acessa os dados através do agente Hermes.
+(o usuário) acessa os dados através do agente Hermes.
 
 **O padrão implementado:**
 ```typescript
@@ -347,6 +347,6 @@ FINANCE_MCP_KEY="sua-chave-finance-mcp"
 ## Assinatura GPG de Commits
 
 Todos os commits neste repositório são assinados com a chave GPG
-`8DD2DAD7756068C9` (djair.jr@gmail.com).
+`8DD2DAD7756068C9` (seu email PGP).
 
 Para verificar: `git log --show-signature`

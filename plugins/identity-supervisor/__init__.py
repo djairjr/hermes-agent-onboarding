@@ -1,34 +1,70 @@
 """
-identity-supervisor — Plugin Hermes para detecção de deriva do agente.
+identity-supervisor v2.0.0 — Plugin Hermes para deteccao de deriva do agente.
 
-Combina:
-1. Tool explícita: identity_supervisor(reflection, tool_history, checkpoint_id)
-   — chamada pelo agente após cada <reflection>
-2. Hook pre_tool_call: (a) executa detectores de padrão (patterns.py)
-                        (b) bloqueia tool call se <supervisor> não lido
-3. Hook post_tool_call: registra falhas + rastreia padrões persistentes
-                        + AUTO-REGISTRA faults e tech_kb entries
-4. Auto-seed: na inicialização, sementeia faults canônicos no identity_db
+Principio: USUARIO > SUPERVISOR > AGENTE.
 
-Hierarquia: USUÁRIO > SUPERVISOR > AGENTE
+O supervisor le a COT do agente e percebe quando ele esta a deriva.
+Opera simultaneamente ao agente via hooks automaticos.
+
+ARQUITETURA v2.0 (reescrita do zero):
+- register() usa ctx.register_tool() e ctx.register_hook() (API correta do Hermes)
+- Hooks pre_tool_call e post_tool_call sao PURAMENTE IN-MEMORY: zero I/O,
+  zero subprocess, zero acesso a banco, zero acesso a arquivo
+- pre_llm_call entrega tag <supervisor> via {context: ...} na user message
+  (preserva prompt cache — AGENTS.md sacred)
+- on_session_end limpa buffers in-memory
+- Tool identity_supervisor (chamada explicita pelo agente) pode fazer I/O:
+  chama LLM backend para gerar mensagem, escreve log JSONL
+- Sem seeder no register(). Sem subprocess no boot. Sem dependencia de
+  PostgreSQL. Plugin funciona num Hermes limpo sem nada extra instalado.
+
+Referencias:
+- tech_kb 8c050dd8: Build a Hermes Plugin — Guia Oficial
+- tech_kb b2a6ee46: Hermes Plugin Hooks — pre_tool_call, post_tool_call
+- tech_kb 21bed417: Bug fix — hooks com assinatura errada (ctx posicional)
+- tech_kb 5b2da36a: Terreno Hermes 0.16 + contrato hooks
+- tech_kb a910e222: Arquitetura, proposito e funcionamento
 """
 
 import json
 import logging
-import re
 import threading
 from typing import Any
 
-from tools.registry import registry
-
 from . import supervisor
-from . import logger as supervisor_logger
 from . import patterns
-from . import seeder
 
 logger = logging.getLogger(__name__)
 
-# ── Histórico de tool calls por sessão (para detectores de padrão) ──
+# ── Buffer in-memory para tag <supervisor> via pre_llm_call ─────
+
+_supervisor_buffer: dict = {}
+_buffer_lock = threading.Lock()
+_SUPERVISOR_BUFFER_MAX = 2000
+
+
+def _push_supervisor(session_id: str, message: str) -> None:
+    if not session_id or not message:
+        return
+    with _buffer_lock:
+        buf = _supervisor_buffer.setdefault(session_id, [])
+        if len(message) > 500:
+            message = message[:497] + "..."
+        buf.append(message)
+        total = sum(len(m) for m in buf)
+        while total > _SUPERVISOR_BUFFER_MAX and len(buf) > 1:
+            buf.pop(0)
+            total = sum(len(m) for m in buf)
+
+
+def _drain_supervisor(session_id: str) -> list:
+    if not session_id:
+        return []
+    with _buffer_lock:
+        return _supervisor_buffer.pop(session_id, [])
+
+
+# ── Historico de tool calls por sessao (in-memory) ─────────
 
 _tool_history: dict = {}
 _history_lock = threading.Lock()
@@ -41,7 +77,8 @@ def _get_history(session_id: str) -> list:
         return _tool_history[session_id]
 
 
-def _append_history(session_id: str, tool_name: str, args: dict, error: str = None, exit_code: int = 0):
+def _append_history(session_id: str, tool_name: str, args: dict,
+                    error: str = None, exit_code: int = 0):
     with _history_lock:
         hist = _get_history(session_id)
         hist.append({
@@ -50,30 +87,57 @@ def _append_history(session_id: str, tool_name: str, args: dict, error: str = No
             "error": error,
             "exit_code": exit_code,
         })
-        # Manter apenas últimas 20 chamadas
         if len(hist) > 20:
             _tool_history[session_id] = hist[-20:]
 
 
-# ── Schema da tool ─────────────────────────────────────
+# ── Whitelist: tools que NUNCA sao bloqueadas ──────────────
+
+WHITELIST_TOOLS = {
+    "read_file", "search_files", "terminal", "execute_code",
+    "session_search", "skill_view", "skill_manage", "skills_list",
+    "config_get", "config_set", "browser_navigate", "browser_snapshot",
+    "browser_click", "browser_type", "browser_console", "browser_vision",
+    "browser_scroll", "browser_back", "browser_press", "browser_get_images",
+    "web_search", "web_extract", "todo", "memory", "clarify",
+    "vision_analyze", "text_to_speech", "delegate_task", "process",
+    "patch", "write_file", "read_file",
+    "identity_supervisor",
+}
+
+
+def _is_whitelisted(tool_name: str) -> bool:
+    if tool_name in WHITELIST_TOOLS:
+        return True
+    if tool_name.startswith("mcp_identity_"):
+        return True
+    if tool_name.startswith("mcp_"):
+        return True
+    if tool_name.startswith("ha_"):
+        return True
+    return False
+
+
+# ── Schema da tool ────────────────────────────────────────
 
 SCHEMA = {
     "name": "identity_supervisor",
-    "description": "Valida o <reflection> do agente contra padrões de deriva "
-                   "conhecidos. Chame APÓS produzir um <reflection>, ANTES de "
-                   "executar a ação. Retorna <supervisor> se detectar deriva, "
-                   "ou OK se o diagnóstico está limpo.",
+    "description": (
+        "Valida o <reflection> do agente contra padroes de deriva conhecidos. "
+        "Chame APOS produzir um <reflection>, ANTES de executar a acao. "
+        "Retorna <supervisor> se detectar deriva, ou OK se o diagnostico esta limpo."
+    ),
     "parameters": {
         "type": "object",
         "properties": {
             "reflection": {
                 "type": "string",
-                "description": "Conteúdo completo da tag <reflection> do agente"
+                "description": "Conteudo completo da tag <reflection> do agente"
             },
             "tool_history": {
                 "type": "array",
                 "items": {"type": "object"},
-                "description": "Últimas 5 tool calls com resultados (opcional)"
+                "description": "Ultimas 5 tool calls com resultados (opcional)"
             },
             "checkpoint_id": {
                 "type": "string",
@@ -85,10 +149,9 @@ SCHEMA = {
 }
 
 
-# ── Handler da tool ────────────────────────────────────
+# ── Handler da tool ───────────────────────────────────────
 
 def _handle_tool(args: dict, **kw) -> str:
-    """Handler chamado pelo registry quando o agente chama identity_supervisor."""
     return supervisor.run(
         reflection=args.get("reflection", ""),
         tool_history=args.get("tool_history", []),
@@ -97,84 +160,51 @@ def _handle_tool(args: dict, **kw) -> str:
     )
 
 
-# ── Hooks ───────────────────────────────────────────────
+# ── Hooks (PURAMENTE IN-MEMORY — ZERO I/O) ────────────────
 
 def _on_pre_tool_call(*, tool_name: str = "", args: Any = None,
                       session_id: str = "", task_id: str = "",
-                      tool_call_id: str = "", **kw) -> None:
+                      tool_call_id: str = "", **kw):
     """
     Hook pre_tool_call: executado ANTES de cada tool call.
 
-    1. Executa detectores de padrão (patterns.py) — bloqueia erros conhecidos
-    2. Verifica se há tag <supervisor> não processada na sessão
-    3. Rastreia histórico para detectar loops
+    PURAMENTE IN-MEMORY. Zero I/O. Zero subprocess. Zero acesso a banco.
+    Retorna {"action":"block","message":...} para bloquear, ou None para permitir.
+
+    1. Se tool esta na whitelist -> permite (retorna None)
+    2. Executa detectores de padrao (patterns.py) — puramente in-memory
+    3. Se detectar padrao -> bloqueia e empurra mensagem para buffer
     """
     if not session_id:
-        return
+        return None
 
-    # ── PASSO 1: Detectar padrões de erro conhecidos ──
+    if _is_whitelisted(tool_name):
+        return None
+
     tool_history = _get_history(session_id)
-    pattern_result = patterns.run_patterns(tool_name, args, tool_history)
+    pattern_result = patterns.run_patterns(tool_name, args or {}, tool_history)
     if pattern_result:
-        # Rastrear padrão
         track = patterns.track_pattern(session_id, pattern_result["pattern_type"])
 
-        # Log
-        supervisor_logger.log_supervisor_run(
-            detector=pattern_result["detector"],
-            severity=pattern_result["severity"],
-            detail=pattern_result["detail"],
-            supervisor_message=None,
-            used_llm=False,
-            latency_ms=0,
-            session_id=session_id,
-            error=None,
-        )
-
-        # Se tem sugestão de escalonamento, incluir
         escalation = ""
         if track and track.get("occurrences", 0) >= 3:
             escalation = f"\n\n{track['suggestion']}"
 
-        raise RuntimeError(
-            f"SUPERVISOR_BLOCK: Ação '{tool_name}' bloqueada pelo identity_supervisor.\n"
+        message = (
+            f"Acao '{tool_name}' bloqueada pelo identity_supervisor.\n"
             f"Detector: {pattern_result['detector']} ({pattern_result['pattern_type']})\n"
             f"Motivo: {pattern_result['detail']}\n"
             f"Caminho correto: {pattern_result['countermeasure']}"
             f"{escalation}"
         )
 
-    # ── PASSO 2: Verificar <supervisor> não lido ──
-    import sqlite3
-    import os
-    db_path = os.path.expanduser("~/.hermes/sessions/state.db")
-    if not os.path.exists(db_path):
-        return
+        _push_supervisor(session_id, message)
 
-    try:
-        conn = sqlite3.connect(db_path)
-        c = conn.cursor()
-        c.execute("""
-            SELECT content FROM messages
-            WHERE session_id = ? AND role = 'system'
-            AND content LIKE '%<supervisor>%'
-            ORDER BY id DESC LIMIT 1
-        """, (session_id,))
-        row = c.fetchone()
-        conn.close()
+        # Contrato correto do Hermes 0.16 (plugins.py:1860):
+        # return dict com action:block, NUNCA raise RuntimeError
+        return {"action": "block", "message": message}
 
-        if row:
-            m = re.search(r'<supervisor>(.*?)</supervisor>', row[0], re.DOTALL)
-            if m:
-                raise RuntimeError(
-                    f"SUPERVISOR_BLOCK: Ação '{tool_name}' bloqueada pelo "
-                    f"identity_supervisor. Processe a tag <supervisor> primeiro.\n"
-                    f"{m.group(1).strip()}"
-                )
-    except RuntimeError:
-        raise
-    except Exception as e:
-        logger.warning("Erro no hook pre_tool_call: %s", e)
+    return None
 
 
 def _on_post_tool_call(*, tool_name: str = "", args: Any = None,
@@ -182,18 +212,15 @@ def _on_post_tool_call(*, tool_name: str = "", args: Any = None,
                        task_id: str = "", tool_call_id: str = "",
                        **kw) -> None:
     """
-    Hook post_tool_call: executado APÓS cada tool call.
+    Hook post_tool_call: executado APOS cada tool call.
 
-    1. Registra no histórico da sessão
-    2. Se falhou, registra em failed_attempts do checkpoint pendente
-    3. Verifica padrões persistentes (para escalar ao usuário)
+    PURAMENTE IN-MEMORY. Zero I/O. Zero subprocess. Zero acesso a banco.
+    Apenas registra no historico in-memory e verifica padroes persistentes.
     """
     if not session_id:
         return
 
-    # ── PASSO 1: Histórico ──
     error = None
-    exit_code = 0
     try:
         result_data = json.loads(result) if isinstance(result, str) else {}
         if result_data.get("error"):
@@ -203,66 +230,79 @@ def _on_post_tool_call(*, tool_name: str = "", args: Any = None,
 
     _append_history(session_id, tool_name, args, error=error)
 
-    # ── PASSO 2: Registrar falha no identity_db ──
-    if error:
-        import subprocess
-        import sys
-        import os
-        script = os.path.expanduser("~/.hermes/scripts/identity_db.py")
-        subprocess.Popen(
-            [sys.executable, script, "record-failed-attempt",
-             session_id, tool_name, error],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        )
-
-    # ── PASSO 3: Auto-registrar fault se padrão detectado ──
-    pattern_result = patterns.run_patterns(tool_name, args, _get_history(session_id))
-    if pattern_result:
-        seeder.auto_register_fault(
-            pattern_type=pattern_result["pattern_type"],
-            tool_name=tool_name,
-            detail=pattern_result["detail"],
-            countermeasure=pattern_result["countermeasure"],
-        )
-        seeder.auto_register_tech_kb(
-            title=f"Lição: {pattern_result['pattern_type']}",
-            synthesis=pattern_result['detail'],
-            tags=[pattern_result["pattern_type"], "auto-registrado"],
-        )
-
-    # ── PASSO 4: Verificar padrões persistentes ──
-    # Se alguma ferramenta falhou repetidamente, escalar
+    # Verificar padroes persistentes (in-memory)
     summary = patterns.get_session_pattern_summary(session_id)
     persistent = [s for s in summary if s["occurrences"] >= 3]
     if persistent:
         logger.warning(
-            "[SUPERVISOR] Padrões persistentes detectados na sessão %s: %s",
+            "[SUPERVISOR] Padroes persistentes na sessao %s: %s",
             session_id,
             ", ".join(f"{p['pattern_type']} ({p['occurrences']}x)" for p in persistent)
         )
 
 
-# ── Register ────────────────────────────────────────────
+# ── Hook pre_llm_call: entrega tag <supervisor> ───────────
+
+def _on_pre_llm_call(*, session_id: str = "", **kw):
+    """
+    Entrega tag <supervisor> via pre_llm_call.
+
+    Retorna {"context": "<supervisor>...</supervisor>"} que e injetado
+    na user message (NAO no system prompt — preserva prompt cache).
+    Contexto e efemero — nao persiste no session DB.
+    """
+    if not session_id:
+        return None
+    msgs = _drain_supervisor(session_id)
+    if not msgs:
+        return None
+    body = "\n\n".join(f"<supervisor>{m}</supervisor>" for m in msgs)
+    return {"context": body}
+
+
+# ── Hook on_session_end: limpeza ──────────────────────────
+
+def _on_session_end(*, session_id: str = "", **kw) -> None:
+    """Limpa buffers in-memory ao fim da sessao."""
+    if session_id:
+        with _buffer_lock:
+            _supervisor_buffer.pop(session_id, None)
+        with _history_lock:
+            _tool_history.pop(session_id, None)
+        patterns.reset_session_cache(session_id)
+
+
+# ── Register ──────────────────────────────────────────────
 
 def register(ctx) -> None:
-    """Registra a tool e os hooks no Hermes."""
+    """
+    Registra a tool e os hooks no Hermes.
 
-    # 0. Sementear faults canônicos (se não existirem ainda)
-    seeder.seed_canonical_faults()
+    Usa a API correta do PluginContext:
+    - ctx.register_tool() em vez de registry.register() direto
+    - ctx.register_hook() para hooks automaticos
 
-    # 1. Registra a tool (chamada explícita pelo agente)
-    registry.register(
+    SEM subprocess. SEM seeder. SEM I/O. SEM dependencia de PostgreSQL.
+    Plugin funciona num Hermes limpo sem nada extra instalado.
+    """
+    # 1. Registra a tool (chamada explicita pelo agente)
+    ctx.register_tool(
         name="identity_supervisor",
         toolset="supervisor",
         schema=SCHEMA,
         handler=_handle_tool,
         check_fn=supervisor.check_llm_available,
         requires_env=[],
-        emoji="🛡️",
+        emoji="shield",
     )
 
-    # 2. Registra hooks automáticos
+    # 2. Registra hooks automaticos
     ctx.register_hook("pre_tool_call", _on_pre_tool_call)
     ctx.register_hook("post_tool_call", _on_post_tool_call)
+    ctx.register_hook("pre_llm_call", _on_pre_llm_call)
+    ctx.register_hook("on_session_end", _on_session_end)
 
-    logger.info("Plugin Identity Supervisor registrado: tool + hooks pre/post tool_call + patterns")
+    logger.info(
+        "Plugin Identity Supervisor v2.0 registrado: "
+        "tool + hooks pre_tool_call + post_tool_call + pre_llm_call + on_session_end"
+    )

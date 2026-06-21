@@ -155,7 +155,7 @@ if (!key || key !== Deno.env.get("FINANCE_MCP_KEY")) {
 ### 2.3 DEFAULT_USER_ID: Correct Pattern for Single-User
 
 **Context:** This stack is designed for **single-user** — only one person
-(Djair) accesses data through the Hermes Agent.
+(the user) accesses data through the Hermes Agent.
 
 **The implemented pattern:**
 ```typescript
@@ -353,7 +353,7 @@ FINANCE_MCP_KEY="your-finance-mcp-key"
 ## GPG Commit Signing
 
 All commits in this repository are signed with GPG key
-`8DD2DAD7756068C9` (djair.jr@gmail.com).
+`8DD2DAD7756068C9` (seu email PGP).
 
 To verify: `git log --show-signature`
 
