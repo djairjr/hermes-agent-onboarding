@@ -33,7 +33,7 @@ Cada estágio é um skill invocado em ordem. O skill orquestrador `agent-onboard
 pip install hermes-agent
 
 # 2. Clonar este repositório
-git clone https://github.com/djairguilherme/hermes-agent-onboarding
+git clone https://github.com/djairjr/hermes-agent-onboarding
 cd hermes-agent-onboarding
 
 # 3. Executar o onboarding
