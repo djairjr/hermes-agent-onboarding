@@ -137,7 +137,12 @@ SCHEMA = {
             "tool_history": {
                 "type": "array",
                 "items": {"type": "object"},
-                "description": "Ultimas 5 tool calls com resultados (opcional)"
+                "description": "Ultimas 5 tool calls com resultados (opcional, auto-preenchido do buffer in-memory)"
+            },
+            "failed_attempts": {
+                "type": "array",
+                "items": {"type": "object"},
+                "description": "Lista de failed_attempts do checkpoint atual (opcional, buscar via mcp_identity_get_failed_attempts)"
             },
             "checkpoint_id": {
                 "type": "string",
@@ -152,11 +157,17 @@ SCHEMA = {
 # ── Handler da tool ───────────────────────────────────────
 
 def _handle_tool(args: dict, **kw) -> str:
+    session_id = kw.get("session_id", "")
+    # Se o agente não passar tool_history nos args, usar o buffer in-memory
+    tool_history = args.get("tool_history")
+    if not tool_history and session_id:
+        tool_history = _get_history(session_id)
     return supervisor.run(
         reflection=args.get("reflection", ""),
-        tool_history=args.get("tool_history", []),
+        tool_history=tool_history or [],
+        failed_attempts=args.get("failed_attempts", []),
         checkpoint_id=args.get("checkpoint_id"),
-        session_id=kw.get("session_id"),
+        session_id=session_id,
     )
 
 
