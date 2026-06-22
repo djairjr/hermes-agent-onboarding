@@ -159,12 +159,13 @@ def check_llm_available() -> bool:
 
 def run(reflection: str,
         tool_history: Optional[list] = None,
+        failed_attempts: Optional[list] = None,
         checkpoint_id: Optional[str] = None,
         session_id: Optional[str] = None) -> str:
     """Ponto de entrada principal. Retorna JSON string."""
     start = time.time()
     tool_history = tool_history or []
-    failed_attempts = []  # Sem subprocess — agente deve passar via tool_history
+    failed_attempts = failed_attempts or []
 
     llm_config = _get_llm_config()
     result = detectors.run_all(reflection, tool_history, failed_attempts)

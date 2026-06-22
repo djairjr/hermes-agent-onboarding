@@ -67,7 +67,7 @@ def _drain_supervisor(session_id: str) -> list:
 # ── Historico de tool calls por sessao (in-memory) ─────────
 
 _tool_history: dict = {}
-_history_lock = threading.Lock()
+_history_lock = threading.RLock()
 
 
 def _get_history(session_id: str) -> list:
@@ -94,14 +94,12 @@ def _append_history(session_id: str, tool_name: str, args: dict,
 # ── Whitelist: tools que NUNCA sao bloqueadas ──────────────
 
 WHITELIST_TOOLS = {
-    "read_file", "search_files", "terminal", "execute_code",
     "session_search", "skill_view", "skill_manage", "skills_list",
-    "config_get", "config_set", "browser_navigate", "browser_snapshot",
-    "browser_click", "browser_type", "browser_console", "browser_vision",
-    "browser_scroll", "browser_back", "browser_press", "browser_get_images",
+    "config_get", "config_set", "browser_snapshot",
+    "browser_console", "browser_vision",
+    "browser_scroll", "browser_back", "browser_get_images",
     "web_search", "web_extract", "todo", "memory", "clarify",
     "vision_analyze", "text_to_speech", "delegate_task", "process",
-    "patch", "write_file", "read_file",
     "identity_supervisor",
 }
 
@@ -137,7 +135,12 @@ SCHEMA = {
             "tool_history": {
                 "type": "array",
                 "items": {"type": "object"},
-                "description": "Ultimas 5 tool calls com resultados (opcional)"
+                "description": "Ultimas 5 tool calls com resultados (opcional, auto-preenchido do buffer in-memory)"
+            },
+            "failed_attempts": {
+                "type": "array",
+                "items": {"type": "object"},
+                "description": "Lista de failed_attempts do checkpoint atual (opcional, buscar via mcp_identity_get_failed_attempts)"
             },
             "checkpoint_id": {
                 "type": "string",
@@ -152,11 +155,17 @@ SCHEMA = {
 # ── Handler da tool ───────────────────────────────────────
 
 def _handle_tool(args: dict, **kw) -> str:
+    session_id = kw.get("session_id", "")
+    # Se o agente não passar tool_history nos args, usar o buffer in-memory
+    tool_history = args.get("tool_history")
+    if not tool_history and session_id:
+        tool_history = _get_history(session_id)
     return supervisor.run(
         reflection=args.get("reflection", ""),
-        tool_history=args.get("tool_history", []),
+        tool_history=tool_history or [],
+        failed_attempts=args.get("failed_attempts", []),
         checkpoint_id=args.get("checkpoint_id"),
-        session_id=kw.get("session_id"),
+        session_id=session_id,
     )
 
 
