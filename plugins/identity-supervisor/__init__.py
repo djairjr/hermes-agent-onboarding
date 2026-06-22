@@ -67,7 +67,7 @@ def _drain_supervisor(session_id: str) -> list:
 # ── Historico de tool calls por sessao (in-memory) ─────────
 
 _tool_history: dict = {}
-_history_lock = threading.Lock()
+_history_lock = threading.RLock()
 
 
 def _get_history(session_id: str) -> list:
@@ -94,14 +94,12 @@ def _append_history(session_id: str, tool_name: str, args: dict,
 # ── Whitelist: tools que NUNCA sao bloqueadas ──────────────
 
 WHITELIST_TOOLS = {
-    "read_file", "search_files", "terminal", "execute_code",
     "session_search", "skill_view", "skill_manage", "skills_list",
-    "config_get", "config_set", "browser_navigate", "browser_snapshot",
-    "browser_click", "browser_type", "browser_console", "browser_vision",
-    "browser_scroll", "browser_back", "browser_press", "browser_get_images",
+    "config_get", "config_set", "browser_snapshot",
+    "browser_console", "browser_vision",
+    "browser_scroll", "browser_back", "browser_get_images",
     "web_search", "web_extract", "todo", "memory", "clarify",
     "vision_analyze", "text_to_speech", "delegate_task", "process",
-    "patch", "write_file", "read_file",
     "identity_supervisor",
 }
 
